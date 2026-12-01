@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.0 (2026-12-01)
+
+A LiDAR cloud's floor follows the run's `minPoints`, not 30 spacings. The 30-spacing floor was scored on
+photogrammetry, where reconstruction smooths the seams between rocks; a scanner measures them.
+- New option on every fragments run (`findFragments`, `findFragmentsParallel`, on a store too): `sensor: "lidar"` |
+  `"photogrammetry"`, and `floorFactor` (default 1.5). For LiDAR the floor is
+  `floorFactor x spacing x sqrt(4 minPoints / pi)` (1.5 x the equivalent diameter of the smallest rock the run keeps:
+  0.275 at 0.023 spacing and minPoints 50) and the tier follows the floor (under 0.3 fine, 0.6 coarse, 1.0 oversize).
+  No `sensor`, or `"photogrammetry"`: exactly as before. A bad `sensor` or `floorFactor` is refused by name.
+- New exports `floorOf(spacing, { sensor, minPoints, floorFactor })` and `LIDAR_FLOOR_FACTOR`;
+  `resolutionOf(spacing, { sensor, minPoints, floorFactor })` takes the same options. Results carry `sensor`.
+- A LiDAR run's `UNRESOLVED` warning no longer advises photogrammetry settings.
+
 ## 0.22.0 (2026-11-04)
 
 A fragments or facets run on a big OPFS store no longer freezes after its regions, and replaces a previous run in one

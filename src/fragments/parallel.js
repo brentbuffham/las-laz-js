@@ -123,7 +123,7 @@ export async function findFragmentsParallel(cols, opts) {
 		out.fromWatershed = fragments.filter(function (f) { return f.from === "watershed"; }).length;
 		out.fromFacets = fragments.length - out.fromWatershed;
 	}
-	var given = { sideOn: sideOn };
+	var given = { sideOn: sideOn, sensor: opts.sensor, floorFactor: opts.floorFactor };
 	if (method !== "watershed" && opts.maxDistance !== undefined) given.maxDistance = opts.maxDistance;
 	if (method === "watershed") given.ignored = FACET_ONLY.filter(function (key) { return opts[key] !== undefined; });
 	return Object.assign(resultFields(out, spacing, given), { tiles: NT, threads: ran.threads });

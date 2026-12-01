@@ -6,7 +6,7 @@
 //==========================================================
 
 /** Library version, matches package.json. */
-export var VERSION = "0.22.0";
+export var VERSION = "0.23.0";
 
 export { LasError, ERROR_CODES } from "./errors.js";
 export { openLas, LasReader } from "./LasReader.js";
@@ -52,7 +52,7 @@ export { measureFragmentsOnStore } from "./fragments/measureStore.js";
 export { findFragmentsParallel } from "./fragments/parallel.js";
 export { sizeDistribution } from "./fragments/sizeDistribution.js";
 export { pointSpacing } from "./fragments/spacing.js";
-export { resolutionOf, FLOOR_SPACINGS } from "./fragments/resolution.js";
+export { resolutionOf, floorOf, FLOOR_SPACINGS, LIDAR_FLOOR_FACTOR } from "./fragments/resolution.js";
 export { MemorySource } from "./io/MemorySource.js";
 export { BlobSource } from "./io/BlobSource.js";
 export { NodeFileSource } from "./io/NodeFileSource.js";

@@ -161,7 +161,7 @@ export function findFragments(cols, opts) {
 	} else given.maxDistance = opts.maxDistance;
 	var fr = facetFragments(cols, o);
 	fr.method = "facets";
-	return resultFields(fr, spacing, given);
+	return resultFields(fr, spacing, Object.assign(given, { sensor: opts.sensor, floorFactor: opts.floorFactor }));
 }
 
 // method "watershed": a muckpile seen from above (watershed.js)
@@ -174,7 +174,7 @@ function watershedRun(cols, opts) {
 	fr.measure = { method: "watershed", minPoints: o.minPoints, cell: fr.cell, outlineCell: NaN, surfaceDistance: NaN, viewpoint: null, areas: fr.grid };
 	delete fr.sideOn; delete fr.grid;
 	fr.method = "watershed"; fr.facets = null; fr.planeDistance = NaN;
-	return resultFields(fr, spacing, { ignored: ignored, sideOn: sideOn });
+	return resultFields(fr, spacing, { ignored: ignored, sideOn: sideOn, sensor: opts.sensor, floorFactor: opts.floorFactor });
 }
 
 // method "hybrid": the watershed, then facet merging on what it left in no fragment (the rest); the
@@ -190,7 +190,7 @@ function hybridRun(cols, opts) {
 	if (!w || !w.labels) {
 		var empty = { fragment: new Uint32Array(n), fragments: [], surfaceArea: 0, unassignedArea: 0, cell: w ? w.cell : NaN, method: "hybrid", facets: null, planeDistance: NaN, fromWatershed: 0, fromFacets: 0,
 			measure: { method: "hybrid", minPoints: wo.minPoints, cell: w ? w.cell : NaN, outlineCell: NaN, surfaceDistance: NaN, viewpoint: opts.viewpoint || null, areas: w ? w.grid : null } };
-		return resultFields(empty, spacing, {});
+		return resultFields(empty, spacing, { sensor: opts.sensor, floorFactor: opts.floorFactor });
 	}
 	// the rest: the points the watershed left in no fragment, as x / y / z columns
 	var co = coordsOf(cols, "findFragments"), st = co.stride, rest = [];
@@ -228,7 +228,7 @@ function hybridRun(cols, opts) {
 	var out = { fragment: fragment, fragments: fragments, surfaceArea: cells * px * px, unassignedArea: none * px * px, cell: w.cell, method: "hybrid",
 		facets: fr.facets, planeDistance: fr.planeDistance, fromWatershed: w.fragments.length, fromFacets: kept.length,
 		measure: { method: "hybrid", minPoints: wo.minPoints, cell: w.cell, outlineCell: fr.measure.outlineCell, surfaceDistance: fr.measure.surfaceDistance, viewpoint: fr.measure.viewpoint, areas: w.grid } };
-	return resultFields(out, spacing, Object.assign(given, { sideOn: w.sideOn }));
+	return resultFields(out, spacing, Object.assign(given, { sideOn: w.sideOn, sensor: opts.sensor, floorFactor: opts.floorFactor }));
 }
 
 /**

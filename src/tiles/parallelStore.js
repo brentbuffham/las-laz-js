@@ -182,7 +182,7 @@ export async function fragmentsOnStore(store, opts) {
 	var M = opts.overlap === undefined ? Math.max(2.5, rr + 1.5) : opts.overlap;
 	if (!(typeof M === "number" && M >= 0 && isFinite(M))) throw bad("overlap must be a distance >= 0, not " + JSON.stringify(opts.overlap));
 	var L = await layout(store, opts, threads, M);
-	if (!L.n) return resultFields({ byTile: {}, fragments: [], surfaceArea: 0, unassignedArea: 0, method: method, facets: null, planeDistance: NaN, origin: null, tiles: 0, threads: 1 }, NaN, {});
+	if (!L.n) return resultFields({ byTile: {}, fragments: [], surfaceArea: 0, unassignedArea: 0, method: method, facets: null, planeDistance: NaN, origin: null, tiles: 0, threads: 1 }, NaN, { sensor: opts.sensor, floorFactor: opts.floorFactor });
 	var spacing = opts.spacing !== undefined ? opts.spacing : L.spacing;
 	if (!(spacing > 0)) throw bad("the store is too sparse to measure its point spacing; give spacing");
 	var px = CELL_SPACINGS * spacing, GW = Math.floor(L.du / px) + 1, GH = Math.floor(L.dv / px) + 1;
@@ -229,7 +229,7 @@ export async function fragmentsOnStore(store, opts) {
 		planeDistance: median(planeDistances), origin: L.origin, measure: measure };
 	if (method !== "facets") out.cell = cell;
 	if (method === "hybrid") { out.fromWatershed = 0; for (i = 0; i < fragments.length; i++) if (fragments[i].from === "watershed") out.fromWatershed++; out.fromFacets = fragments.length - out.fromWatershed; }
-	var given = { sideOn: sideOn };
+	var given = { sideOn: sideOn, sensor: opts.sensor, floorFactor: opts.floorFactor };
 	if (method !== "watershed" && opts.maxDistance !== undefined) given.maxDistance = opts.maxDistance;
 	if (method === "watershed") given.ignored = FACET_ONLY.filter(function (key) { return opts[key] !== undefined; });
 	if (opts.column) await writeColumn(store, opts.column, out.byTile, opts.dropColumns, bars.write);
