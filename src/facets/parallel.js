@@ -29,7 +29,8 @@ function bad(message) { return new LasError(ERROR_CODES.INVALID_ARGUMENT, messag
 /**
  * findFacets split over tiles and run in parallel workers (browser Web Workers or Node worker_threads).
  * @param {object} cols - point columns, as findFacets; or an open TileStore, read tile by tile and never whole
- *   (src/tiles/parallelStore.js: labels per node as byTile, column to write them to the store).
+ *   (src/tiles/parallelStore.js: labels per node as byTile, column to write them to the store; polygon and outside
+ *   run on the points inside a world x, y polygon only, still tile by tile).
  * @param {object} opts - findFacets' options, and: threads (default one fewer than the cores, at most 16; 1 runs
  *   here), tile (a core's side, m; default about two tiles a thread, at least 4 overlaps), overlap (m each side;
  *   default max(0.5, 5 x maxDistance)), onProgress(done, total) (points, the tiles weighed by their points), signal

@@ -25,6 +25,19 @@ import { meanDistances } from "../ops/outliers.js";
 import { selectSparse } from "../ops/sparse.js";
 import { selectDoubleLayer, doubleLayerStats } from "../ops/doubleLayer.js";
 import { pointNormals } from "../ops/normals.js";
+import { makePolygonTest } from "../ops/polygon.js";
+
+// a run with a polygon (world x, y): its test, for readRegion
+function keepOf(t) { return t.polygon ? makePolygonTest(t.polygon).test : undefined; }
+// the core points of a region (with a polygon, every region point is in it): how many, and with t.mark which ones
+function coreOf(reg, L, a, mark) {
+	var U = reg[AXES[a[0]]], V = reg[AXES[a[1]]], n = 0, j;
+	for (j = 0; j < reg.count; j++) if (inCore(L.core, U[j], V[j])) n++;
+	if (!mark) return { inCore: n };
+	var node = new Uint32Array(n), index = new Uint32Array(n), q = 0;
+	for (j = 0; j < reg.count; j++) if (inCore(L.core, U[j], V[j])) { node[q] = reg.node[j]; index[q] = reg.index[j]; q++; }
+	return { inCore: n, inNode: node, inIndex: index };
+}
 
 // the core points of a region, in region order, and a per-point value of them (Float32) as { node, index, value }
 function coreValues(reg, L, a, value) {
@@ -89,8 +102,8 @@ function local(t) {
  *   planeDistance, cell, sideOn, outlineCell, surfaceDistance }
  */
 export async function fragmentsRegion(store, t) {
-	var reg = await readRegion(store, t.keys, t.which, t.axes, t.box, t.origin), L = local(t), a = t.axes;
-	var empty = { count: reg.count, kept: [], node: new Uint32Array(0), index: new Uint32Array(0), gid: new Uint32Array(0), core: new Uint8Array(0), win: null, planeDistance: NaN, cell: NaN, sideOn: false };
+	var reg = await readRegion(store, t.keys, t.which, t.axes, t.box, t.origin, keepOf(t)), L = local(t), a = t.axes, cov = coreOf(reg, L, a, t.mark);
+	var empty = Object.assign({ count: reg.count, kept: [], node: new Uint32Array(0), index: new Uint32Array(0), gid: new Uint32Array(0), core: new Uint8Array(0), win: null, planeDistance: NaN, cell: NaN, sideOn: false }, cov);
 	if (reg.count < 9) return empty;
 	var r = findFragments({ count: reg.count, x: reg.x, y: reg.y, z: reg.z }, Object.assign({}, t.opts, t.onProgress ? { onProgress: t.onProgress } : {}));
 	var U = reg[AXES[a[0]]], V = reg[AXES[a[1]]], keptId = new Uint32Array(r.fragments.length + 1), kept = [], j;
@@ -132,8 +145,8 @@ export async function fragmentsRegion(store, t) {
 		}
 		win = { u0: wu0, v0: wv0, W: WW, H: WH, hit: hit, held: held };
 	}
-	return { count: reg.count, kept: kept, node: node, index: index, gid: gid, core: core, win: win, planeDistance: r.planeDistance, cell: r.cell,
-		sideOn: r.warnings.some(function (w) { return w.code === "SIDE_ON"; }), outlineCell: r.measure.outlineCell, surfaceDistance: r.measure.surfaceDistance };
+	return Object.assign({ count: reg.count, kept: kept, node: node, index: index, gid: gid, core: core, win: win, planeDistance: r.planeDistance, cell: r.cell,
+		sideOn: r.warnings.some(function (w) { return w.code === "SIDE_ON"; }), outlineCell: r.measure.outlineCell, surfaceDistance: r.measure.surfaceDistance }, cov);
 }
 
 /**
@@ -239,8 +252,8 @@ export var REGION_JOBS = { fragmentsRegion: fragmentsRegion, facetsRegion: facet
  *   mz, n, ...] } }
  */
 export async function facetsRegion(store, t) {
-	var reg = await readRegion(store, t.keys, t.which, t.axes, t.box, t.origin), L = local(t), a = t.axes;
-	if (reg.count < 9) return { count: reg.count, facets: [], parts: [], node: new Uint32Array(0), index: new Uint32Array(0), fid: new Uint32Array(0), planeDistance: NaN, outlineCell: NaN };
+	var reg = await readRegion(store, t.keys, t.which, t.axes, t.box, t.origin, keepOf(t)), L = local(t), a = t.axes, cov = coreOf(reg, L, a, t.mark);
+	if (reg.count < 9) return Object.assign({ count: reg.count, facets: [], parts: [], node: new Uint32Array(0), index: new Uint32Array(0), fid: new Uint32Array(0), planeDistance: NaN, outlineCell: NaN }, cov);
 	var r = findFacets({ count: reg.count, x: reg.x, y: reg.y, z: reg.z }, Object.assign({}, t.opts, t.onProgress ? { onProgress: t.onProgress } : {}));
 	var U = reg[AXES[a[0]]], V = reg[AXES[a[1]]], X = reg.x, Y = reg.y, Z = reg.z, F = r.facets.length, j;
 	var parts = [], members = [], m = 0, d = t.seam, ou = L.o[a[0]], ov = L.o[a[1]], C = L.core;
@@ -279,5 +292,5 @@ export async function facetsRegion(store, t) {
 		});
 		pt.seams = flat;
 	}
-	return { count: reg.count, facets: r.facets, parts: parts, node: node, index: index, fid: fid, planeDistance: r.planeDistance, outlineCell: r.outlineCell };
+	return Object.assign({ count: reg.count, facets: r.facets, parts: parts, node: node, index: index, fid: fid, planeDistance: r.planeDistance, outlineCell: r.outlineCell }, cov);
 }

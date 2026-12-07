@@ -33,11 +33,13 @@ import { resultFields } from "../fragments/resolution.js";
 import { estimateNoise, smallestEigen } from "../ops/normals.js";
 import { checkFacetOptions } from "../facets/findFacets.js";
 import { poleOf, orientationOf } from "../facets/orientation.js";
+import { makePolygonTest } from "../ops/polygon.js";
+import { errorOf } from "../workerError.js";
 
 var STORE_THREADS = 8, SAMPLE_POINTS = 200000, SAMPLE_MIN = 1000, TILE_POINTS = 500000, CELL_SPACINGS = 1.5, MAX_CELLS = 6e7, D = Math.PI / 180;
 var MIN = ["minX", "minY", "minZ"], MAX = ["maxX", "maxY", "maxZ"];
 var FACET_ONLY = ["maxDistance", "k", "normals", "facetOptions", "concaveAngle", "surfaceDistance", "viewpoint", "fill", "fillDistance"];
-var STRIP = ["onProgress", "signal", "threads", "tile", "overlap", "normals", "keepNormals", "column", "localOrigin", "tilePoints", "dropColumns"];
+var STRIP = ["onProgress", "signal", "threads", "tile", "overlap", "normals", "keepNormals", "column", "localOrigin", "tilePoints", "dropColumns", "polygon", "outside"];
 
 function bad(message) { return new LasError(ERROR_CODES.INVALID_ARGUMENT, message); }
 function stopped() { return new LasError(ERROR_CODES.ABORTED, "the run was stopped"); }
@@ -46,13 +48,17 @@ function strip(opts) { var o = {}; Object.keys(opts).forEach(function (k) { if (
 /** Whether a parallel run's first argument is a tile store rather than point columns. */
 export function isTileStore(x) { return !!x && typeof x === "object" && !!x.manifest && typeof x.readTile === "function"; }
 
-// the run's frame and tiles: the store's box, its two widest axes, the origin, the spacing sample, the cores
-export async function layout(store, opts, threads, M) {
+// the run's frame and tiles: the store's box, its two widest axes, the origin, the spacing sample, the cores.
+// poly (makePolygonTest, world x / y): the box is the nodes meeting the polygon's box, clipped to it, on x and y; a
+// tile that misses the polygon reads nothing. n then counts the points of those nodes (more than the polygon holds).
+export async function layout(store, opts, threads, M, poly) {
 	var nodes = storeNodes(store.manifest), n = 0, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-	nodes.counts.forEach(function (c) { n += c; });
-	nodes.boxes.forEach(function (b) { for (var a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], b[MIN[a]]); hi[a] = Math.max(hi[a], b[MAX[a]]); } });
-	if (!n) return { n: 0, nodes: nodes };
-	var axes = [0, 1, 2].sort(function (p, q) { return (hi[q] - lo[q]) - (hi[p] - lo[p]); }).slice(0, 2);
+	var pbox = poly ? [poly.minX, poly.maxX, poly.minY, poly.maxY] : null, meets = poly ? new Set(nodesMeeting(nodes, [0, 1], pbox)) : null;
+	nodes.counts.forEach(function (c, i) { if (!meets || meets.has(i)) n += c; });
+	nodes.boxes.forEach(function (b, i) { if (meets && !meets.has(i)) return; for (var a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], b[MIN[a]]); hi[a] = Math.max(hi[a], b[MAX[a]]); } });
+	if (poly && n) { lo[0] = Math.max(lo[0], poly.minX); hi[0] = Math.min(hi[0], poly.maxX); lo[1] = Math.max(lo[1], poly.minY); hi[1] = Math.min(hi[1], poly.maxY); }
+	if (!n || lo[0] > hi[0] || lo[1] > hi[1]) return { n: 0, nodes: nodes };
+	var axes = poly ? [0, 1] : [0, 1, 2].sort(function (p, q) { return (hi[q] - lo[q]) - (hi[p] - lo[p]); }).slice(0, 2);
 	var origin = opts.localOrigin || { x: (lo[0] + hi[0]) / 2, y: (lo[1] + hi[1]) / 2, z: (lo[2] + hi[2]) / 2 };
 	var u0 = lo[axes[0]], v0 = lo[axes[1]], du = Math.max(hi[axes[0]] - u0, 1e-9), dv = Math.max(hi[axes[1]] - v0, 1e-9);
 	// samples at full density in a 3 x 3 spread: the spacing is their median (one patch reads a scan's local density,
@@ -73,11 +79,28 @@ export async function layout(store, opts, threads, M) {
 	for (var tv = 0; tv < NV; tv++) for (var tu = 0; tu < NU; tu++) {
 		var core = [tu ? u0 + tu * T : -Infinity, tu < NU - 1 ? u0 + (tu + 1) * T : Infinity, tv ? v0 + tv * T : -Infinity, tv < NV - 1 ? v0 + (tv + 1) * T : Infinity];
 		var box = [Math.max(u0, u0 + tu * T) - M, Math.min(u0 + du, u0 + (tu + 1) * T) + M, Math.max(v0, v0 + tv * T) - M, Math.min(v0 + dv, v0 + (tv + 1) * T) + M];
-		var which = nodesMeeting(nodes, axes, box), w = 0;
+		// a tile that misses the polygon reads nothing (it keeps its place: the facet seams are joined by tile number)
+		var which = poly && !boxMeetsPolygon(box, poly.points) ? [] : nodesMeeting(nodes, axes, box), w = 0;
 		which.forEach(function (i) { w += nodes.counts[i]; });
 		tiles.push({ tu: tu, tv: tv, core: core, box: box, which: which, weight: w });
 	}
-	return { n: n, nodes: nodes, axes: axes, origin: origin, u0: u0, v0: v0, du: du, dv: dv, T: T, NU: NU, NV: NV, tiles: tiles, sample: sample, spacing: spacing };
+	return { n: n, nodes: nodes, axes: axes, origin: origin, u0: u0, v0: v0, du: du, dv: dv, T: T, NU: NU, NV: NV, tiles: tiles, sample: sample, spacing: spacing, meets: meets };
+}
+
+// whether a box [x0, x1, y0, y1] and a polygon (flat x, y) share any ground: a vertex in the box, a box corner in the
+// polygon, or an edge crossing a side of the box
+function boxMeetsPolygon(b, p) {
+	var n = p.length / 2, i, j;
+	for (i = 0; i < n; i++) if (p[2 * i] >= b[0] && p[2 * i] <= b[1] && p[2 * i + 1] >= b[2] && p[2 * i + 1] <= b[3]) return true;
+	function inPoly(x, y) { var c = false; for (var a = 0, z = n - 1; a < n; z = a++) { var ay = p[2 * a + 1], zy = p[2 * z + 1]; if ((ay > y) !== (zy > y) && x < (p[2 * z] - p[2 * a]) * (y - ay) / (zy - ay) + p[2 * a]) c = !c; } return c; }
+	if (inPoly(b[0], b[2]) || inPoly(b[1], b[2]) || inPoly(b[0], b[3]) || inPoly(b[1], b[3])) return true;
+	function cross(ax, ay, bx, by, cx, cy, dx, dy) {
+		function s(px, py, qx, qy, rx, ry) { var v = (qx - px) * (ry - py) - (qy - py) * (rx - px); return v > 0 ? 1 : v < 0 ? -1 : 0; }
+		return s(ax, ay, bx, by, cx, cy) * s(ax, ay, bx, by, dx, dy) <= 0 && s(cx, cy, dx, dy, ax, ay) * s(cx, cy, dx, dy, bx, by) <= 0;
+	}
+	var sides = [[b[0], b[2], b[1], b[2]], [b[1], b[2], b[1], b[3]], [b[1], b[3], b[0], b[3]], [b[0], b[3], b[0], b[2]]];
+	for (i = 0, j = n - 1; i < n; j = i++) for (var k = 0; k < 4; k++) { var e = sides[k]; if (cross(p[2 * j], p[2 * j + 1], p[2 * i], p[2 * i + 1], e[0], e[1], e[2], e[3])) return true; }
+	return false;
 }
 
 // run every tile: in the pool (the store opened in each worker), or here; apply(result, tile number) as each ends
@@ -99,14 +122,16 @@ export async function runAll(store, L, opts, threads, op, task, apply) {
 	try {
 		if (pool) {
 			await Promise.all(L.tiles.map(function (t, i) {
-				return pool.region(op, Object.assign(task(t), { keys: L.nodes.keys }), where, run, function (f) { report(i, f); }).then(function (r) { return Promise.resolve(apply(r, i)).then(function () { report(i, 1); }); });
+				return pool.region(op, Object.assign(task(t), { keys: L.nodes.keys }), where, run, function (f) { report(i, f); }).catch(function (e) { throw onTile(e, op, i, L); }).then(function (r) { return Promise.resolve(apply(r, i)).then(function () { report(i, 1); }); });
 			}));
 		} else {
 			for (var i = 0; i < L.tiles.length; i++) {
 				if (signal && signal.aborted) throw stopped();
 				var t = Object.assign(task(L.tiles[i]), { keys: L.nodes.keys }), k = i;
 				t.onProgress = function (d, n) { report(k, n ? d / n : 1); };
-				await apply(await REGION_JOBS[op](store, t), i);
+				var r;
+				try { r = await REGION_JOBS[op](store, t); } catch (e) { throw onTile(e, op, i, L); }
+				await apply(r, i);
 				report(i, 1);
 			}
 		}
@@ -120,9 +145,28 @@ export async function runAll(store, L, opts, threads, op, task, apply) {
 	}
 }
 
+// a tile's failure names the step, the tile and its points (a worker that ran out of memory says only "Array buffer
+// allocation failed"); a stop stays a stop
+function onTile(e, op, i, L) {
+	if (e && e.code === ERROR_CODES.ABORTED) return e;
+	var what = op.replace(/Region$/, "") + " on work tile " + (i + 1) + " of " + L.tiles.length + " (about " + L.tiles[i].weight.toLocaleString("en") + " points read with its overlap)";
+	var msg = errorOf(e).message;   // an error the library did not raise (memory ran out here) with its top frames
+	var out = new LasError(e && e.code && ERROR_CODES[e.code] ? e.code : ERROR_CODES.UNSUPPORTED, what + ": " + msg);
+	if (e && e.stack) out.cause = e;
+	return out;
+}
+
 function median(a) { a.sort(function (p, q) { return p - q; }); return a.length ? a[Math.floor((a.length - 1) / 2)] : NaN; }
-function labelArrays(L) { return L.nodes.counts.map(function (c) { return new Uint32Array(c); }); }
-function byTile(L, labels) { var out = {}; L.nodes.keys.forEach(function (k, i) { out[k] = labels[i]; }); return out; }
+// a run with a polygon: labels only for the nodes meeting its box (the others are all outside)
+function labelArrays(L) { return L.nodes.counts.map(function (c, i) { return !L.meets || L.meets.has(i) ? new Uint32Array(c) : null; }); }
+function byTile(L, labels) { var out = {}; L.nodes.keys.forEach(function (k, i) { if (labels[i]) out[k] = labels[i]; }); return out; }
+// with a polygon and outside: a mark a point the run covered (in a core, inside the polygon); then the rest take outside
+function insideArrays(L, poly, outside) { return poly && outside ? L.nodes.counts.map(function (c, i) { return L.meets.has(i) ? new Uint8Array(c) : null; }) : null; }
+function markInside(inside, r) { if (inside && r.inNode) for (var q = 0; q < r.inNode.length; q++) inside[r.inNode[q]][r.inIndex[q]] = 1; }
+function fillOutside(labels, inside, outside) {
+	if (!inside) return;
+	labels.forEach(function (lab, i) { if (!lab) return; var ins = inside[i]; for (var j = 0; j < lab.length; j++) if (!ins[j]) lab[j] = outside; });
+}
 
 // With a column to write, onProgress is one bar (total 1000): the regions first, then the write. Returns the options for
 // runAll, those for the column write, and finish() to end the bar.
@@ -138,10 +182,15 @@ function barred(opts) {
 
 // the labels as an added u32 column of the store (made, or set again), and dropColumns gone, in ONE pass over the nodes
 // (it was addColumn then setColumn: two whole-store rewrites, and a third when the caller then dropped the last run's)
-async function writeColumn(store, name, out, drop, wopts) {
+// fill: what the nodes out of byTile take (a polygon run: its outside value; a node of an existing column is set to it)
+async function writeColumn(store, name, out, drop, wopts, fill) {
 	var has = store.manifest.columns.filter(function (c) { return c.name === name; })[0];
 	if (has && has.type !== "u32") throw bad("column " + name + " is taken by an added " + has.type + " column; give another name");
-	await store.writeColumn(name, "u32", out, { drop: drop, signal: wopts.signal, onProgress: wopts.onProgress });
+	if (has && fill !== undefined) {
+		// an existing column: the nodes the run did not cover are set to the fill too (writeColumn keeps them otherwise)
+		Object.keys(store.manifest.nodes).forEach(function (k) { if (!out[k] && store.manifest.nodes[k].count) out[k] = new Uint32Array(store.manifest.nodes[k].count).fill(fill); });
+	}
+	await store.writeColumn(name, "u32", out, { drop: drop, fill: fill, signal: wopts.signal, onProgress: wopts.onProgress });
 }
 
 export async function common(store, opts, name) {
@@ -161,9 +210,16 @@ export async function common(store, opts, name) {
 		});
 	}
 	if (opts.normals !== undefined) throw bad("normals cannot be given for a run on a tile store (each tile makes its own)");
+	if (opts.outside !== undefined) {
+		if (opts.polygon === undefined) throw bad("outside needs polygon: it is the label of the points outside it");
+		if (!Number.isInteger(opts.outside) || opts.outside < 0 || opts.outside > 0xffffffff) throw bad("outside must be a whole number 0 to 4294967295, not " + JSON.stringify(opts.outside));
+	}
 	if (opts.signal && opts.signal.aborted) throw stopped();
 	return threads;
 }
+
+// opts.polygon: the run's area (world x, y), checked; null without one
+function polygonOf(opts) { return opts.polygon === undefined || opts.polygon === null ? null : makePolygonTest(opts.polygon); }
 
 /**
  * findFragmentsParallel on a tile store (see the banner).
@@ -171,28 +227,37 @@ export async function common(store, opts, name) {
  * @param {object} opts - findFragments' options, and threads, tile, overlap, tilePoints (about how many points a tile's core
  *   holds, default 500,000: each worker holds its tile and the overlap, about 100 bytes a point while it runs), localOrigin (the frame of the results; default the store box's centre), column (write the
  *   labels to this added column, in one pass over the nodes), dropColumns (added columns removed in that same edit: the
- *   previous run's), onProgress, signal.
- * @returns {Promise<object>} findFragments' result without fragment (its labels are byTile: { key: Uint32Array })
- *   plus origin, tiles, threads; facets null; measure for measureFragmentsOnStore; each fragment's box ([u0, u1, v0, v1],
+ *   previous run's), polygon (world [x0, y0, x1, y1, ...]: the run covers only the points inside it, as selectPolygon,
+ *   still tile by tile - no point limit; the tiles are laid on x and y), outside (with polygon: the label of every point
+ *   outside it, default 0), onProgress, signal.
+ * @returns {Promise<object>} findFragments' result without fragment (its labels are byTile: { key: Uint32Array }; with
+ *   polygon only the nodes meeting its box are listed, the others all outside) plus origin, points (the points run on),
+ *   tiles, threads; facets null; measure for measureFragmentsOnStore; each fragment's box ([u0, u1, v0, v1],
  *   world, on measure.areas.axes: its points' plan box).
  */
 export async function fragmentsOnStore(store, opts) {
-	var threads = await common(store, opts, "findFragmentsParallel"), method = opts.method === undefined ? "facets" : opts.method;
+	var threads = await common(store, opts, "findFragmentsParallel"), method = opts.method === undefined ? "facets" : opts.method, poly = polygonOf(opts);
 	var rr = opts.reliefRadius === undefined ? 1 : opts.reliefRadius;
 	var M = opts.overlap === undefined ? Math.max(2.5, rr + 1.5) : opts.overlap;
 	if (!(typeof M === "number" && M >= 0 && isFinite(M))) throw bad("overlap must be a distance >= 0, not " + JSON.stringify(opts.overlap));
-	var L = await layout(store, opts, threads, M);
-	if (!L.n) return resultFields({ byTile: {}, fragments: [], surfaceArea: 0, unassignedArea: 0, method: method, facets: null, planeDistance: NaN, origin: null, tiles: 0, threads: 1 }, NaN, { sensor: opts.sensor, floorFactor: opts.floorFactor });
+	var L = await layout(store, opts, threads, M, poly);
+	if (!L.n) {
+		if (opts.column) await writeColumn(store, opts.column, {}, opts.dropColumns, { signal: opts.signal }, poly ? opts.outside || 0 : undefined);
+		return resultFields({ byTile: {}, fragments: [], surfaceArea: 0, unassignedArea: 0, method: method, facets: null, planeDistance: NaN, origin: null, points: 0, tiles: 0, threads: 1 }, NaN, { sensor: opts.sensor, floorFactor: opts.floorFactor });
+	}
 	var spacing = opts.spacing !== undefined ? opts.spacing : L.spacing;
 	if (!(spacing > 0)) throw bad("the store is too sparse to measure its point spacing; give spacing");
 	var px = CELL_SPACINGS * spacing, GW = Math.floor(L.du / px) + 1, GH = Math.floor(L.dv / px) + 1;
 	while (GW * GH > MAX_CELLS) { px *= 2; GW = Math.floor(L.du / px) + 1; GH = Math.floor(L.dv / px) + 1; }
 	var grid = { px: px, u0: L.u0, v0: L.v0, W: GW, H: GH }, hit = new Uint8Array(GW * GH), held = new Uint8Array(GW * GH);
 	var labels = labelArrays(L), kept = [], planeDistances = [], outlineCells = [], surfaceDistances = [], cell = NaN, sideOn = false, tileOpts = Object.assign(strip(opts), { spacing: spacing });
+	var inside = insideArrays(L, poly, opts.outside), points = 0;
 	var bars = barred(opts);
 	var ran = await runAll(store, L, bars.run, threads, "fragmentsRegion", function (t) {
-		return { which: t.which, axes: L.axes, box: t.box, core: t.core, origin: L.origin, opts: tileOpts, grid: grid };
+		return { which: t.which, axes: L.axes, box: t.box, core: t.core, origin: L.origin, opts: tileOpts, grid: grid, polygon: poly ? Array.from(poly.points) : null, mark: !!inside };
 	}, function (r) {
+		points += r.inCore;
+		markInside(inside, r);
 		var base = kept.length;
 		r.kept.forEach(function (f) { kept.push(f); });
 		for (var q = 0; q < r.gid.length; q++) {
@@ -213,12 +278,13 @@ export async function fragmentsOnStore(store, opts) {
 	});
 	// copies across a seam: a fragment left with under half its points goes; then ids by size
 	var have = new Uint32Array(kept.length + 1), i, k;
-	labels.forEach(function (lab) { for (var j = 0; j < lab.length; j++) if (lab[j]) have[lab[j]]++; });
+	labels.forEach(function (lab) { if (lab) for (var j = 0; j < lab.length; j++) if (lab[j]) have[lab[j]]++; });
 	var live = [];
 	kept.forEach(function (f, q) { if (have[q + 1] >= 0.5 * f.count) live.push({ f: f, g: q + 1 }); });
 	live.sort(function (p, q) { return q.f.size - p.f.size || q.f.count - p.f.count || p.g - q.g; });
 	var newId = new Uint32Array(kept.length + 1), fragments = live.map(function (e, q) { newId[e.g] = q + 1; return Object.assign({}, e.f, { id: q + 1 }); });
-	labels.forEach(function (lab) { for (var j = 0; j < lab.length; j++) if (lab[j]) lab[j] = newId[lab[j]]; });
+	labels.forEach(function (lab) { if (lab) for (var j = 0; j < lab.length; j++) if (lab[j]) lab[j] = newId[lab[j]]; });
+	fillOutside(labels, inside, opts.outside);
 	var cells = 0, none = 0;
 	for (k = 0; k < hit.length; k++) if (hit[k]) { cells++; if (!held[k]) none++; }
 	// for measureFragmentsOnStore: the plan grid (world) exactly, the results' frame; a facet rock's outline cell and pile scale, the tiles' median
@@ -226,13 +292,13 @@ export async function fragmentsOnStore(store, opts) {
 		outlineCell: median(outlineCells), surfaceDistance: median(surfaceDistances), viewpoint: opts.viewpoint || null, origin: L.origin,
 		areas: { px: px, u0: L.u0, v0: L.v0, W: GW, H: GH, axes: L.axes.slice(), world: true } };
 	var out = { byTile: byTile(L, labels), fragments: fragments, surfaceArea: cells * px * px, unassignedArea: none * px * px, method: method, facets: null,
-		planeDistance: median(planeDistances), origin: L.origin, measure: measure };
+		planeDistance: median(planeDistances), origin: L.origin, measure: measure, points: points };
 	if (method !== "facets") out.cell = cell;
 	if (method === "hybrid") { out.fromWatershed = 0; for (i = 0; i < fragments.length; i++) if (fragments[i].from === "watershed") out.fromWatershed++; out.fromFacets = fragments.length - out.fromWatershed; }
 	var given = { sideOn: sideOn, sensor: opts.sensor, floorFactor: opts.floorFactor };
 	if (method !== "watershed" && opts.maxDistance !== undefined) given.maxDistance = opts.maxDistance;
 	if (method === "watershed") given.ignored = FACET_ONLY.filter(function (key) { return opts[key] !== undefined; });
-	if (opts.column) await writeColumn(store, opts.column, out.byTile, opts.dropColumns, bars.write);
+	if (opts.column) await writeColumn(store, opts.column, out.byTile, opts.dropColumns, bars.write, poly ? opts.outside || 0 : undefined);
 	bars.finish();
 	return Object.assign(resultFields(out, spacing, given), { tiles: L.tiles.length, threads: ran });
 }
@@ -240,25 +306,31 @@ export async function fragmentsOnStore(store, opts) {
 /**
  * findFacetsParallel on a tile store (see the banner).
  * @param {object} store - an open TileStore.
- * @param {object} opts - findFacets' options, and threads, tile, overlap, tilePoints, localOrigin, column, dropColumns, onProgress,
- *   signal.
- * @returns {Promise<object>} findFacets' result without facet (byTile: { key: Uint32Array }) plus origin, tiles,
+ * @param {object} opts - findFacets' options, and threads, tile, overlap, tilePoints, localOrigin, column, dropColumns, polygon,
+ *   outside (as fragmentsOnStore), onProgress, signal.
+ * @returns {Promise<object>} findFacets' result without facet (byTile: { key: Uint32Array }) plus origin, points, tiles,
  *   threads; a joined facet has outlineParts.
  */
 export async function facetsOnStore(store, opts) {
-	var threads = await common(store, opts, "findFacetsParallel");
+	var threads = await common(store, opts, "findFacetsParallel"), poly = polygonOf(opts);
 	var o = checkFacetOptions({ count: 0, x: [], y: [], z: [] }, Object.assign({}, opts, { normals: undefined }));
 	var M = opts.overlap === undefined ? Math.max(0.5, 5 * o.maxDistance) : opts.overlap;
 	if (!(typeof M === "number" && M >= 0 && isFinite(M))) throw bad("overlap must be a distance >= 0, not " + JSON.stringify(opts.overlap));
-	var L = await layout(store, opts, threads, M);
-	if (!L.n) return { byTile: {}, facets: [], planeDistance: NaN, origin: null, tiles: 0, threads: 1 };
+	var L = await layout(store, opts, threads, M, poly);
+	if (!L.n) {
+		if (opts.column) await writeColumn(store, opts.column, {}, opts.dropColumns, { signal: opts.signal }, poly ? opts.outside || 0 : undefined);
+		return { byTile: {}, facets: [], planeDistance: NaN, origin: null, points: 0, tiles: 0, threads: 1 };
+	}
 	var pd = o.planeDistance;
 	if (pd === undefined) { var noise = estimateNoise(L.sample, { k: o.k, maxDistance: o.maxDistance }); pd = noise > 0 ? 3 * noise : o.maxDistance / 10; }
 	var tileOpts = Object.assign(strip(opts), { planeDistance: pd }), labels = labelArrays(L), pieces = [], ofTile = [];
+	var inside = insideArrays(L, poly, opts.outside), points = 0;
 	var bars = barred(opts);
 	var ran = await runAll(store, L, bars.run, threads, "facetsRegion", function (t) {
-		return { which: t.which, axes: L.axes, box: t.box, core: t.core, origin: L.origin, opts: tileOpts, seam: o.maxDistance };
+		return { which: t.which, axes: L.axes, box: t.box, core: t.core, origin: L.origin, opts: tileOpts, seam: o.maxDistance, polygon: poly ? Array.from(poly.points) : null, mark: !!inside };
 	}, function (r, ti) {
+		points += r.inCore;
+		markInside(inside, r);
 		var base = pieces.length;
 		for (var f = 1; f < r.parts.length; f++) pieces.push({ facet: r.facets[f - 1], part: r.parts[f], tile: ti });
 		ofTile[ti] = { base: base, n: r.parts.length - 1 };
@@ -318,9 +390,10 @@ export async function facetsOnStore(store, opts) {
 	found.sort(function (a, b) { return b.f.area - a.f.area || a.rt - b.rt; });
 	var idOf = new Uint32Array(pieces.length + 1);
 	var facets = found.map(function (e, w) { idOf[e.rt] = w + 1; return Object.assign(e.f, { id: w + 1 }); });
-	labels.forEach(function (lab) { for (var q = 0; q < lab.length; q++) if (lab[q]) lab[q] = idOf[find(lab[q])]; });
-	var out = { byTile: byTile(L, labels), facets: facets, planeDistance: pd, origin: L.origin, tiles: L.tiles.length, threads: ran };
-	if (opts.column) await writeColumn(store, opts.column, out.byTile, opts.dropColumns, bars.write);
+	labels.forEach(function (lab) { if (lab) for (var q = 0; q < lab.length; q++) if (lab[q]) lab[q] = idOf[find(lab[q])]; });
+	fillOutside(labels, inside, opts.outside);
+	var out = { byTile: byTile(L, labels), facets: facets, planeDistance: pd, origin: L.origin, points: points, tiles: L.tiles.length, threads: ran };
+	if (opts.column) await writeColumn(store, opts.column, out.byTile, opts.dropColumns, bars.write, poly ? opts.outside || 0 : undefined);
 	bars.finish();
 	return out;
 }

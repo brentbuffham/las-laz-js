@@ -41,6 +41,7 @@ import { findFacets } from "../facets/findFacets.js";
 import { pointNormals } from "../ops/normals.js";
 import { openTiles } from "../tiles/TileStore.js";
 import { REGION_JOBS } from "../tiles/regionJobs.js";
+import { errorOf } from "../workerError.js";
 import { movePoints } from "../tiles/movePoints.js";
 import { tightBox } from "../tiles/tightBox.js";
 import { dedupeSweep } from "../filter/dedupeCore.js";
@@ -84,7 +85,7 @@ function handle(m) {
 		else if (REGION_JOBS[m.op]) region(m);
 		else decode(m);
 	} catch (err) {
-		port.post({ id: m.id, error: { code: err && err.code, message: err && err.message ? err.message : String(err), offset: err && err.offset } });
+		port.post({ id: m.id, error: errorOf(err) });
 	}
 }
 
@@ -206,9 +207,10 @@ function region(m) {
 		if (out.value) transfer.push(out.value.buffer);
 		if (out.core) transfer.push(out.core.buffer);
 		if (out.win) transfer.push(out.win.hit.buffer, out.win.held.buffer);
+		if (out.inNode) transfer.push(out.inNode.buffer, out.inIndex.buffer);
 		port.post({ id: m.id, result: out }, transfer);
 	}, function (err) {
-		port.post({ id: m.id, error: { code: err && err.code, message: err && err.message ? err.message : String(err), offset: err && err.offset } });
+		port.post({ id: m.id, error: errorOf(err) });
 	});
 }
 

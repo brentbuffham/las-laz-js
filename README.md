@@ -1010,6 +1010,12 @@ one value a point of the node (or, with `selection`, one a selected point); a no
 removes the previous run's columns in that same edit, so a new run replaces an old one in one rewrite and a failed run
 leaves the old one whole.
 
+Those runs take `polygon` (world `[x0, y0, x1, y1, ...]`) to cover only the points inside it, as `selectPolygon` picks
+them, still tile by tile with no point limit: only the tiles meeting the polygon are read, and each worker keeps its
+tile's points inside it. `outside` is the label of every other point (default 0), in `byTile` and in the written
+column; `points` in the result is how many the run covered. A tile that fails names the step, the tile and its points,
+and an error the library did not raise itself (a worker out of memory) its top stack frames.
+
 An OPFS call that does not answer within 60 s (one tile file's read or write takes milliseconds) rejects with a
 `BAD_STORE` error naming the call and the file, and the edit stops with the store as it was, rather than waiting for
 ever; the store's later calls on that opening fail at once, and the next opening sweeps the files the edit left.

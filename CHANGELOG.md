@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.25.0 (2026-12-07)
+
+A Fragments run on a polygon of a 203.5-million-point store ran out of memory ("Array buffer allocation failed"):
+the caller read every point inside the polygon into one array and ran the in-memory `findFragmentsParallel` on it,
+which then copied each work tile for its worker (16 of them at once). The store runs now take the polygon themselves.
+- `findFragmentsParallel` / `findFacetsParallel` on a store take `polygon` (world x, y): only the points inside it run,
+  tile by tile, each worker reading its own tile (about 0.3 GB a worker), so a polygon has no point limit, as a
+  whole-store run has none. Only the tiles meeting the polygon are read. `outside` labels every other point (default
+  0), in `byTile` and in the written `column`; with `polygon`, `byTile` lists only the nodes meeting its box. The
+  result's `points` is how many points the run covered.
+- A work tile that fails says which: "fragments on work tile 12 of 40 (about 1,031,212 points read with its overlap):
+  ...". An error the library did not raise itself, in a worker or here (a RangeError when memory runs out), carries
+  its top stack frames, for example "Array buffer allocation failed (at facetOutline (outline.js) < facetFragments
+  (findFragments.js) < ...)". Worker errors used to arrive as the bare message.
+
 ## 0.24.1 (2026-12-07)
 
 - An OPFS call that does not answer for 60 s no longer says "the edit was stopped and the store left as it was":

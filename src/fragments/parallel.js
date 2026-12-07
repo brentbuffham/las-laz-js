@@ -33,7 +33,8 @@ function checkNormals(nm, n) { if (!nm || !nm.normal || !nm.residual || nm.norma
 /**
  * findFragments split over tiles and run in parallel workers (browser Web Workers or Node worker_threads).
  * @param {object} cols - point columns, as findFragments; or an open TileStore, read tile by tile and never whole
- *   (src/tiles/parallelStore.js: labels per node as byTile, column to write them to the store).
+ *   (src/tiles/parallelStore.js: labels per node as byTile, column to write them to the store; polygon and outside
+ *   run on the points inside a world x, y polygon only, still tile by tile).
  * @param {object} opts - findFragments' options, and: threads (workers; default one fewer than the cores, at
  *   most 16; 1 runs here), tile (the side of a tile's core, m; default from the cloud's area, about two tiles a
  *   thread, at least 4 overlaps), overlap (m each side; default max(2.5, reliefRadius + 1.5): wider than the

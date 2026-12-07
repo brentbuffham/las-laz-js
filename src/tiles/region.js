@@ -47,16 +47,18 @@ export function nodesMeeting(nodes, axes, box) {
  * @param {number[]} axes - the box's two axes.
  * @param {number[]} box - [u0, u1, v0, v1], world.
  * @param {{x: number, y: number, z: number}} origin - subtracted from every position.
+ * @param {function(number, number): boolean} [keep] - a test on a point's world x, y (a run's polygon): the points it
+ *   refuses are left out.
  * @returns {Promise<{count: number, x: Float32Array, y: Float32Array, z: Float32Array, node: Uint32Array, index: Uint32Array}>}
  */
-export async function readRegion(store, keys, which, axes, box, origin) {
+export async function readRegion(store, keys, which, axes, box, origin, keep) {
 	var parts = [], total = 0, o = [origin.x, origin.y, origin.z];
 	var lo0 = box[0] - o[axes[0]], hi0 = box[1] - o[axes[0]], lo1 = box[2] - o[axes[1]], hi1 = box[3] - o[axes[1]];
 	for (var w = 0; w < which.length; w++) {
 		var pts = await store.readTile(keys[which[w]], { fields: ["x", "y", "z"], localOrigin: origin, float32: true });
-		var U = pts[AXES[axes[0]]], V = pts[AXES[axes[1]]], keep = [];
-		for (var i = 0; i < pts.count; i++) if (U[i] >= lo0 && U[i] <= hi0 && V[i] >= lo1 && V[i] <= hi1) keep.push(i);
-		if (keep.length) { parts.push({ node: which[w], pts: pts, keep: keep }); total += keep.length; }
+		var U = pts[AXES[axes[0]]], V = pts[AXES[axes[1]]], X = pts.x, Y = pts.y, take = [];
+		for (var i = 0; i < pts.count; i++) if (U[i] >= lo0 && U[i] <= hi0 && V[i] >= lo1 && V[i] <= hi1 && (!keep || keep(X[i] + o[0], Y[i] + o[1]))) take.push(i);
+		if (take.length) { parts.push({ node: which[w], pts: pts, keep: take }); total += take.length; }
 	}
 	var x = new Float32Array(total), y = new Float32Array(total), z = new Float32Array(total), node = new Uint32Array(total), index = new Uint32Array(total), q = 0;
 	parts.forEach(function (p) {
