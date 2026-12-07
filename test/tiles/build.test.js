@@ -195,9 +195,9 @@ test("openTiles refuses a newer layout", async function () {
 	var map = new Map();
 	await buildTiles(await openLas(tileLas({ n: 100 })), { where: { memory: map } });
 	var be = await openBackend({ memory: map });
-	var { readManifest, writeManifest } = await import("../../src/tiles/manifest.js");
+	var { readManifest, writeManifest, LAYOUT_VERSION } = await import("../../src/tiles/manifest.js");
 	var m = await readManifest(be);
-	m.body.layout = 2;
+	m.body.layout = LAYOUT_VERSION + 1;
 	await writeManifest(be, m.body);
 	await assert.rejects(openTiles({ memory: map }), function (e) { return e.code === "UNSUPPORTED" && /newer las-laz-js/.test(e.message); });
 });

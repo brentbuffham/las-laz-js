@@ -1,7 +1,7 @@
 // src/tiles/backends.js
 //==========================================================
 // Where a tile store's blobs live. Three backends behind one small
-// interface (get, put, appender, remove, list, removeAll, lock):
+// interface (get, getRange, put, appender, remove, list, removeAll, lock):
 //   { memory: true | Map } - a Map of name -> bytes (gone with the page)
 //   { opfs: id, root? }    - OPFS folder las-tiles/<id>, through
 //                            ScratchBinaryFile (writes need a Worker:
@@ -53,7 +53,7 @@ function split(name) {
 /**
  * Open the backend a `where` names. Nothing is created until something is written.
  * @param {object} where - { memory: true | Map } | { opfs: id, root?: directory handle } | { dir: path }
- * @returns {Promise<object>} { kind, where, get, put, appender, remove, list, removeAll, lock, unlock }
+ * @returns {Promise<object>} { kind, where, get, getRange, put, appender, remove, list, removeAll, lock, unlock }
  * @throws {LasError} INVALID_ARGUMENT for anything else
  */
 export async function openBackend(where) {
@@ -79,6 +79,7 @@ function memoryBackend(map) {
 		kind: "memory",
 		where: { memory: map },
 		get: async function (name) { return map.has(name) ? map.get(name) : null; },
+		getRange: async function (name, at, length) { return map.has(name) ? map.get(name).subarray(at, at + length) : null; },
 		put: async function (name, bytes) { map.set(name, bytes.slice()); },
 		appender: async function (name) {
 			var parts = [], total = 0;
@@ -164,6 +165,19 @@ function opfsBackend(where) {
 				throw e;
 			}
 		},
+		// part of a file (a node in a pack): only those bytes are read; a range past the end comes back short
+		getRange: async function (name, at, length) {
+			var p = split(name);
+			try {
+				return await within(state, (async function () {
+					var file = await (await (await dirFor(p[0])).getFileHandle(p[1])).getFile();
+					return new Uint8Array(await file.slice(at, at + length).arrayBuffer());
+				})(), "reading " + p[1] + " of tile store " + where.opfs);
+			} catch (e) {
+				if (missing(e)) return null;
+				throw e;
+			}
+		},
 		// opts.flush false: the file is closed without forcing it to disk (a copy whose manifest comes last)
 		put: async function (name, bytes, opts) {
 			var p = split(name), w;
@@ -220,6 +234,19 @@ function dirBackend(where, fs) {
 		where: where,
 		get: async function (name) {
 			try { var b = await fs.promises.readFile(full(name)); return new Uint8Array(b.buffer, b.byteOffset, b.length); } catch (e) { if (missing(e)) return null; throw e; }
+		},
+		getRange: async function (name, at, length) {
+			var fh;
+			try { fh = await fs.promises.open(full(name), "r"); } catch (e) { if (missing(e)) return null; throw e; }
+			try {
+				var out = new Uint8Array(length), got = 0;
+				while (got < length) {
+					var r = await fh.read(out, got, length - got, at + got);
+					if (!r.bytesRead) break;
+					got += r.bytesRead;
+				}
+				return got < length ? out.subarray(0, got) : out;
+			} finally { await fh.close(); }
 		},
 		put: async function (name, bytes) {
 			await fs.promises.mkdir(parentOf(name), { recursive: true });

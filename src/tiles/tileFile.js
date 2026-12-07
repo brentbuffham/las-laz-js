@@ -9,9 +9,10 @@
 //==========================================================
 
 import { LasError, ERROR_CODES } from "../errors.js";
-import { LAYOUT_VERSION } from "./manifest.js";
-
 var HEADER = 32;
+// The tile file's own version (the "layout version" field): unchanged by store layout 2, which only groups tile files
+// into packs, so a layout 1 store edited here stays readable by an older las-laz-js
+var TILE_VERSION = 1;
 var MAGIC = "LLZT";
 
 /** Added-column types, by the Extra Bytes names. */
@@ -33,7 +34,7 @@ export function encodeTile(t) {
 	columns.forEach(function (c) { total = up8(total + c.byteLength); });
 	var out = new Uint8Array(total), v = new DataView(out.buffer);
 	for (var i = 0; i < 4; i++) out[i] = MAGIC.charCodeAt(i);
-	v.setUint16(4, LAYOUT_VERSION, true);
+	v.setUint16(4, TILE_VERSION, true);
 	v.setUint16(6, t.compressed ? 1 : 0, true);
 	v.setUint32(8, t.count, true);
 	v.setUint32(12, t.records.length, true);
@@ -61,7 +62,7 @@ export function decodeTile(bytes, columnTypes, name) {
 	var v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	for (var i = 0; i < 4; i++) if (bytes[i] !== MAGIC.charCodeAt(i)) throw bad("not a tile file");
 	var version = v.getUint16(4, true);
-	if (version !== LAYOUT_VERSION) throw bad("layout version " + version + ", not " + LAYOUT_VERSION);
+	if (version !== TILE_VERSION) throw bad("layout version " + version + ", not " + TILE_VERSION);
 	var count = v.getUint32(8, true), recBytes = v.getUint32(12, true), ncols = v.getUint16(16, true);
 	if (ncols !== columnTypes.length) throw bad(ncols + " added columns, the manifest has " + columnTypes.length);
 	if (HEADER + recBytes > bytes.length) throw bad("its records run past the file");

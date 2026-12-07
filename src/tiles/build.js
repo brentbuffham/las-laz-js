@@ -11,8 +11,11 @@
 //  3. distribute: each record's bytes appended to its chunk's blob
 //     (with a pool, each window grouped by chunk in a worker, the
 //     windows written in order)
-//  4. tiles: each chunk's octree (octree.js), then the levels above
-//     the chunk roots sampled up to the root
+//  4. tiles: each chunk's octree (octree.js), its nodes but the chunk
+//     root written into one pack file (pack/<chunk key>.pack: OPFS
+//     spends about 10 ms creating a file whatever its size, so 20,000
+//     small files cost minutes); then the levels above the chunk roots
+//     sampled up to the root, each node in its own file (few)
 //     (compress: each node one LAZ chunk, packed by the chunk's worker;
 //     the chunk roots and the levels above them at the end, in the pool)
 //  6. the manifest, last: a store without one is an unfinished build
@@ -34,7 +37,6 @@ import { TileStore, tileName, toBase64, HEAD_NAME, EVLRS_NAME } from "./TileStor
 
 var SPACE_FACTOR = 1.15;   // the raw records once (distribute) and the tiles as they are written
 var PACKED_SPACE_FACTOR = 1.03;   // compress: a chunk's raw file goes as its LAZ tiles are written, so the raw records are the peak
-var PUTS = 8;   // node files written at once (OPFS: about 12 ms a file one by one, 4 ms eight at a time)
 var PACK_WAIT = 30000;   // ms a pool may take over one node's compression (about 0.3 s of work) before it is packed on this thread
 var GRID = 128;
 var BUFFER_BYTES = 65536;
@@ -209,29 +211,47 @@ export async function buildTiles(las, opts) {
 		await distribute(las, cube, len, chunks, backend, open, signal, phase(onProgress, "distribute", h.pointCount), pool);
 		// 4. tiles
 		var nodes = {}, sizes = {}, rawKeys = new Set();
-		// a node's file; n: { count, records, packed, box (raw ints) } or raw records
+		// a node's manifest entry; n: { count, records, packed, box (raw ints) }; inPack: { pack, at, size } or null (its own file)
+		var entry = function (key, n, bytes, inPack) {
+			var b = n.box;
+			nodes[key] = Object.assign({ count: n.count, gen: 0, box: b ? [b[0] * s.x + o.x, b[1] * s.y + o.y, b[2] * s.z + o.z, b[3] * s.x + o.x, b[4] * s.y + o.y, b[5] * s.z + o.z] : null }, inPack);
+			sizes[key] = bytes.length;
+			if (n.packed) rawKeys.delete(key); else rawKeys.add(key);
+		};
+		// a node in its own file; n as entry's, or raw records
 		var put = async function (key, n) {
 			if (n instanceof Uint8Array) n = { count: n.length / len, records: n, packed: false, box: rawBox(n, len) };
 			var bytes = encodeTile({ count: n.count, records: n.records, compressed: n.packed, columns: [] });
 			await backend.put(tileName(key, 0), bytes);
-			var b = n.box;
-			nodes[key] = { count: n.count, gen: 0, box: b ? [b[0] * s.x + o.x, b[1] * s.y + o.y, b[2] * s.z + o.z, b[3] * s.x + o.x, b[4] * s.y + o.y, b[5] * s.z + o.z] : null };
-			sizes[key] = bytes.length;
-			if (n.packed) rawKeys.delete(key); else rawKeys.add(key);
+			entry(key, n, bytes, null);
+		};
+		// a node as built, from its pack or its own file
+		var builtTile = async function (key) {
+			var e = nodes[key];
+			return decodeTile(e && e.pack ? await backend.getRange(e.pack, e.at, e.size) : await backend.get(tileName(key, 0)), [], key);
 		};
 		var tiles = phase(onProgress, "tiles", chunks.length + 1);
 		var tileOpts = { tilePoints: tilePoints, maxDepth: MAX_DEPTH, minEdge: MIN_EDGE };
-		// at most 2 x pool.size chunks in flight; each settles (its node files written, PUTS at a time: OPFS
-		// spends most of a small write waiting) in chunk order on one chain, so the pool is fed while the
-		// files of earlier chunks are still being written
+		// at most 2 x pool.size chunks in flight; each settles (its nodes written) in chunk order on one chain,
+		// so the pool is fed while earlier chunks are still being written. A chunk's nodes go into its pack, one
+		// file written straight through; its root (sampled again by the levels above) into a file of its own
 		var inflight = [], settled = 0, chain = Promise.resolve();
 		var settle = async function (job) {
-			var built = await job.nodes;
-			for (var n = 0; n < built.length; n += PUTS) {
-				var batch = [];
-				for (var b2 = n; b2 < Math.min(built.length, n + PUTS); b2++) batch.push(put(built[b2].key, built[b2]));
-				await Promise.all(batch);
+			var built = await job.nodes, name = "pack/" + job.key + ".pack", ap = null, at = 0, root = null;
+			try {
+				for (var n = 0; n < built.length; n++) {
+					var t = built[n];
+					if (t.key === job.key) { root = t; continue; }
+					if (!ap) ap = await backend.appender(name);
+					var bytes = encodeTile({ count: t.count, records: t.records, compressed: t.packed, columns: [] });
+					ap.write(bytes);
+					entry(t.key, t, bytes, { pack: name, at: at, size: bytes.length });
+					at += bytes.length;
+				}
+			} finally {
+				if (ap) await ap.close();
 			}
+			if (root) await put(root.key, root);
 			await backend.remove(job.blob);
 			tiles.tick(++settled);
 		};
@@ -239,8 +259,8 @@ export async function buildTiles(las, opts) {
 		for (var c = 0; c < chunks.length; c++) {
 			aborted(signal);
 			var blob = "build/" + chunks[c].key + ".rec", recs = await backend.get(blob);
-			if (!pool) { await settle({ blob: blob, nodes: chunkNodes(recs, len, cube, chunks[c].key, tileOpts, laz) }); continue; }
-			var job = { blob: blob, nodes: pool.octree({ records: recs.slice().buffer, recordLength: len, cube: cube, rootKey: chunks[c].key, opts: tileOpts, laz: laz }) };
+			if (!pool) { await settle({ key: chunks[c].key, blob: blob, nodes: chunkNodes(recs, len, cube, chunks[c].key, tileOpts, laz) }); continue; }
+			var job = { key: chunks[c].key, blob: blob, nodes: pool.octree({ records: recs.slice().buffer, recordLength: len, cube: cube, rootKey: chunks[c].key, opts: tileOpts, laz: laz }) };
 			job.nodes.catch(function () {});   // awaited in settle; an abort must not leave it unhandled
 			job.done = queueSettle(job);
 			job.done.catch(function () {});
@@ -248,8 +268,10 @@ export async function buildTiles(las, opts) {
 			if (inflight.length >= 2 * pool.size) await inflight.shift().done;
 		}
 		await chain;
-		await upperLevels(chunks, cube, len, backend, put);
+		aborted(signal);   // a stop while the last chunks settled
+		await upperLevels(chunks, cube, len, builtTile, put);
 		tiles.finish();
+		aborted(signal);
 		// 5. compress what is still raw: the chunk roots and the levels above them (few nodes)
 		if (laz) {
 			// A pool that does not answer (a lost reply stalled a 177 M point build in Chrome for good) must not hold the
@@ -265,7 +287,7 @@ export async function buildTiles(las, opts) {
 				});
 			};
 			var packOne = async function (key) {
-				var t = decodeTile(await backend.get(tileName(key, 0)), [], key), box = rawBox(t.records, len), packed = null;
+				var t = await builtTile(key), box = rawBox(t.records, len), packed = null;
 				if (!poolDown) { packed = await viaPool(t); if (!packed) poolDown = true; }
 				if (!packed) packed = pack(t.records, 0, t.count);
 				await put(key, { count: t.count, records: packed, packed: true, box: box });
@@ -296,6 +318,8 @@ export async function buildTiles(las, opts) {
 		return store;
 	} catch (err) {
 		if (pool) { pool.close(); pool = null; }
+		// chunks still settling (their octrees fail once the pool is closed) end before the store goes, so none writes after
+		if (chain) { try { await chain; } catch (e) { /* the build's error is the one thrown */ } }
 		for (var a = 0; a < open.length; a++) { try { await open[a].close(); } catch (e) { /* already closed */ } }
 		await backend.removeAll();
 		throw err;
@@ -420,7 +444,7 @@ async function closeAll(outs, open, progress) {
 
 // Sample the levels above the chunk roots up to the root, depth first, so only one path of
 // nodes is in memory; each child is rewritten with what the sampling left it
-async function upperLevels(chunks, cube, len, backend, put) {
+async function upperLevels(chunks, cube, len, builtTile, put) {
 	var isChunk = new Set(chunks.map(function (c) { return c.key; }));
 	if (isChunk.has("0-0-0-0")) return;
 	if (!chunks.length) { await put("0-0-0-0", new Uint8Array(0)); return; }
@@ -433,7 +457,7 @@ async function upperLevels(chunks, cube, len, backend, put) {
 		}
 	});
 	async function records(key) {
-		if (isChunk.has(key)) return decodeTile(await backend.get(tileName(key, 0)), [], key).records.slice();
+		if (isChunk.has(key)) return (await builtTile(key)).records.slice();
 		var kids = [];
 		for (var o = 0; o < 8; o++) {
 			var ck = childKey(key, o);

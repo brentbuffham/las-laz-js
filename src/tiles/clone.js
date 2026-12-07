@@ -4,7 +4,8 @@
 // a folder): its node files as they are (packed or raw, with their
 // added columns), its source header and EVLRs, then the manifest,
 // last, so a copy cut short is an unfinished store that the next
-// opening removes. Nothing is decoded. The copy runs in the source's
+// opening removes. Nothing is decoded; a pack file is copied whole,
+// one at a time (one may be a chunk's raw records). The copy runs in the source's
 // edit queue (no edit on this thread lands half-way through it) and
 // is refused when the store changed in another tab or worker before
 // it ended. Abort or any error removes the partial copy.
@@ -13,7 +14,7 @@
 import { LasError, ERROR_CODES } from "../errors.js";
 import { openBackend } from "./backends.js";
 import { readManifest, writeManifest } from "./manifest.js";
-import { TileStore, tileName, HEAD_NAME, EVLRS_NAME } from "./TileStore.js";
+import { TileStore, nodeFile, HEAD_NAME, EVLRS_NAME } from "./TileStore.js";
 import { roomFor } from "./build.js";
 import { queued } from "./edit.js";
 import { compareKeys as keyOrder } from "./octree.js";
@@ -61,8 +62,12 @@ async function copy(store, where, opts) {
 		await target.lock();
 	}
 	try {
-		var names = [HEAD_NAME, EVLRS_NAME].concat(Object.keys(m.nodes).sort(keyOrder).map(function (k) { return tileName(k, m.nodes[k].gen); }));
-		var done = 0, total = names.length;
+		// a pack is copied whole, once (the nodes keep their ranges in it)
+		var files = new Set();
+		Object.keys(m.nodes).sort(keyOrder).forEach(function (k) { files.add(nodeFile(k, m.nodes[k])); });
+		var all = Array.from(files), packs = all.filter(function (n) { return n.indexOf("/") >= 0; });
+		var names = [HEAD_NAME, EVLRS_NAME].concat(all.filter(function (n) { return n.indexOf("/") < 0; }));
+		var done = 0, total = names.length + packs.length;
 		var one = async function (name) {
 			var bytes = await src.get(name);
 			if (!bytes) {
@@ -71,10 +76,15 @@ async function copy(store, where, opts) {
 			}
 			await target.put(name, bytes, { flush: false });   // the manifest, last, is flushed; a cut-short copy is removed
 		};
+		for (var q = 0; q < packs.length; q++) {
+			aborted(signal);
+			await one(packs[q]);
+			if (opts.onProgress) opts.onProgress({ phase: "clone", done: ++done, total: total });
+		}
 		for (var i = 0; i < names.length; i += PUTS) {
 			aborted(signal);
 			await Promise.all(names.slice(i, i + PUTS).map(one));
-			done = Math.min(total, i + PUTS);
+			done = packs.length + Math.min(names.length, i + PUTS);
 			if (opts.onProgress) opts.onProgress({ phase: "clone", done: done, total: total });
 		}
 		aborted(signal);   // a stop that came with the last file

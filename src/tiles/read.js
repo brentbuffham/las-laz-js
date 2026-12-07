@@ -13,7 +13,7 @@ import { decodeRecords } from "../read/decodeRecords.js";
 import { createChunkDecoder } from "../laz/decompressChunk.js";
 import { createLazPool, defaultThreads } from "../laz/pool.js";
 import { decodeTile } from "./tileFile.js";
-import { tileName } from "./TileStore.js";
+import { nodeFile } from "./TileStore.js";
 
 /**
  * A node's tile, decoded from its file (records raw: LAZ nodes are left packed), with size, the
@@ -26,12 +26,14 @@ export async function loadTile(store, key) {
 	for (;;) {
 		var m = store.manifest, node = m.nodes[key];
 		if (!node) throw new LasError(ERROR_CODES.INVALID_ARGUMENT, "no tile " + key + " in the store");
-		var name = tileName(key, node.gen), bytes = await store._backend.get(name);
+		var name = nodeFile(key, node);
+		var bytes = node.pack ? await store._backend.getRange(name, node.at, node.size) : await store._backend.get(name);
+		if (bytes && node.pack && bytes.length < node.size) bytes = null;   // a pack cut short: as a missing file
 		if (!bytes) {
 			if (store.manifest !== m) continue;   // an edit on this store moved it on: read the new one
-			throw new LasError(ERROR_CODES.BAD_STORE, "tile file " + name + " is missing from the store (changed in another tab or worker? open it again)");
+			throw new LasError(ERROR_CODES.BAD_STORE, (node.pack ? "the pack file " + name + " of tile " + key : "tile file " + name) + " is missing from the store (changed in another tab or worker? open it again)");
 		}
-		var t = decodeTile(bytes, m.columns.map(function (c) { return c.type; }), name);
+		var t = decodeTile(bytes, m.columns.map(function (c) { return c.type; }), node.pack ? key + " in " + name : name);
 		t.size = bytes.length;
 		return t;
 	}

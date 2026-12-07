@@ -126,7 +126,9 @@ test("I1: a far outlier still gives chunks within chunkPoints", async function (
 test("I2: an edit writes each node as it goes", async function () {
 	var store = await buildTiles(await openLas(tileLas({ n: 20000, seed: 207, flatZ: 300 })), { where: { memory: true }, tilePoints: 300 });
 	var be = store._backend, get = be.get, put = be.put, log = [];
+	var getRange = be.getRange;
 	be.get = function (name) { if (/\.tile$/.test(name)) log.push("get"); return get.call(be, name); };
+	be.getRange = function (name, at, size) { log.push("get"); return getRange.call(be, name, at, size); };
 	be.put = function (name, bytes) { if (/\.tile$/.test(name)) log.push("put"); return put.call(be, name, bytes); };
 	await store.addColumn("facet", "i32", 0);
 	assert.ok(Object.keys(store.manifest.nodes).length > 20);

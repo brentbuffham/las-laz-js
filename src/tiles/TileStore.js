@@ -6,9 +6,11 @@
 // the source's header and VLR bytes (source.head) and its small EVLRs
 // (source.evlrs, JSON) so it parses them as LasReader does: crs,
 // classNames, extraBytes.
-// Node files are "<key>.<generation>.tile"; blobs no manifest names
-// (old generations, build/*) are removed when a store is opened by a
-// thread that can take its write lock.
+// Node files are "<key>.<generation>.tile", or a range of a pack file
+// (pack/<chunk key>.pack, layout 2: buildTiles writes each chunk's
+// nodes into one); blobs no manifest names (old generations, packs no
+// node uses, build/*) are removed when a store is opened by a thread
+// that can take its write lock.
 //==========================================================
 
 import { LasError, ERROR_CODES } from "../errors.js";
@@ -26,8 +28,20 @@ export var HEAD_NAME = "source.head";
 /** The blob holding the source's small EVLRs (JSON). */
 export var EVLRS_NAME = "source.evlrs";
 
-/** A node's file name. */
+/** A node's own file name (its generation gen). */
 export function tileName(key, gen) { return key + "." + gen + ".tile"; }
+
+/** The file holding a node's bytes: its pack when it is in one, else its own file. */
+export function nodeFile(key, node) { return node.pack || tileName(key, node.gen); }
+
+/** Every node file a manifest body uses, its snapshots' included. */
+export function storeFiles(body) {
+	var live = new Set();
+	var add = function (nodes) { Object.keys(nodes).forEach(function (k) { live.add(nodeFile(k, nodes[k])); }); };
+	add(body.nodes);
+	(body.snapshots || []).forEach(function (s) { add(s.body.nodes); });
+	return live;
+}
 
 function fromBase64(text) {
 	var bin = atob(text), out = new Uint8Array(bin.length);
@@ -124,10 +138,8 @@ async function sweep(backend, m) {
 	try { await backend.lock(); } catch (e) { return m; }
 	try {
 		var now = await readManifest(backend) || m, body = now.body;
-		var keep = new Set(["store-a.json", "store-b.json", HEAD_NAME, EVLRS_NAME]);
-		Object.keys(body.nodes).forEach(function (k) { keep.add(tileName(k, body.nodes[k].gen)); });
-		// the files a snapshot keeps
-		(body.snapshots || []).forEach(function (s) { Object.keys(s.body.nodes).forEach(function (k) { keep.add(tileName(k, s.body.nodes[k].gen)); }); });
+		var keep = storeFiles(body);   // the snapshots' files too
+		["store-a.json", "store-b.json", HEAD_NAME, EVLRS_NAME].forEach(function (n) { keep.add(n); });
 		var names = await backend.list();
 		for (var i = 0; i < names.length; i++) if (!keep.has(names[i])) await backend.remove(names[i]);
 		return now;

@@ -30,7 +30,7 @@ import { makePolygonTest, rectAgainstPolygon } from "../ops/polygon.js";
 import { screenOf, boxOnScreen, boxNearLine, checkLine } from "../ops/screen.js";
 import { writeManifest, readManifest } from "./manifest.js";
 import { encodeTile, COLUMN_TYPES } from "./tileFile.js";
-import { tileName } from "./TileStore.js";
+import { tileName, nodeFile, storeFiles } from "./TileStore.js";
 import { phase } from "./build.js";
 import { tightBox } from "./tightBox.js";
 import { movePoints } from "./movePoints.js";
@@ -290,7 +290,7 @@ async function session(store, run, change) {
 				var gen = nextGen(key, old), keptName = tileName(key, gen);
 				await be.put(keptName, kept);
 				written.push(keptName);
-				replaced.push(tileName(key, old.gen));
+				replaced.push(nodeFile(key, old));
 				body.nodes[key] = { count: old.count, gen: gen, box: old.box };
 				body.bytes += kept.length - oldSize;
 				return;
@@ -301,7 +301,7 @@ async function session(store, run, change) {
 			var gen = nextGen(key, old), name = tileName(key, gen);
 			await be.put(name, bytes);
 			written.push(name);
-			replaced.push(tileName(key, old.gen));
+			replaced.push(nodeFile(key, old));
 			body.nodes[key] = { count: count, gen: gen, box: measured ? box : tightBox(records, len, m.scale, m.offset) };
 			body.bytes += bytes.length - oldSize;
 		};
@@ -383,13 +383,10 @@ async function rewriteNodes(store, put, keys, opts, work, skip, remote) {
 	working.finish();
 }
 
-// The files in names that neither the manifest nor a snapshot in it names
+// The files in names (once each) that neither the manifest nor a snapshot in it uses: a pack goes with the last node in it
 function unreferenced(body, names) {
-	var live = new Set();
-	var add = function (nodes) { Object.keys(nodes).forEach(function (k) { live.add(tileName(k, nodes[k].gen)); }); };
-	add(body.nodes);
-	(body.snapshots || []).forEach(function (s) { add(s.body.nodes); });
-	return names.filter(function (n) { return !live.has(n); });
+	var live = storeFiles(body);
+	return Array.from(new Set(names)).filter(function (n) { return !live.has(n); });
 }
 
 async function removeEach(be, names) {
@@ -787,12 +784,12 @@ export function restore(store, id) {
 		return session(store, async function (put, m, drop) {
 			var have = new Set(await store._backend.list());
 			Object.keys(snap.body.nodes).forEach(function (k) {
-				var name = tileName(k, snap.body.nodes[k].gen);
+				var name = nodeFile(k, snap.body.nodes[k]);
 				if (!have.has(name)) throw new LasError(ERROR_CODES.BAD_STORE, "snapshot " + id + " has lost " + name + "; it cannot be restored");
 			});
 			Object.keys(m.nodes).forEach(function (k) {
 				var now = m.nodes[k], was = snap.body.nodes[k];
-				if (!was || was.gen !== now.gen) drop(tileName(k, now.gen));
+				if (!was || was.gen !== now.gen) drop(nodeFile(k, now));
 			});
 			return { restored: id };
 		}, function (body) {
@@ -820,7 +817,7 @@ export function discardSnapshot(store, id) {
 		return session(store, async function (put, m, drop) {
 			Object.keys(snap.body.nodes).forEach(function (k) {
 				var was = snap.body.nodes[k], now = m.nodes[k];
-				if (!now || now.gen !== was.gen) drop(tileName(k, was.gen));
+				if (!now || now.gen !== was.gen) drop(nodeFile(k, was));
 			});
 			return { discarded: id };
 		}, function (body) {

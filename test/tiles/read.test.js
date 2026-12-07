@@ -69,9 +69,11 @@ test("added columns are read by name and with extra", async function () {
 	var store = await buildTiles(await openLas(bytes), { where: { memory: true }, tilePoints: 800 });
 	var { encodeTile, decodeTile } = await import("../../src/tiles/tileFile.js");
 	store.manifest.columns = [{ name: "facet", type: "i32", fill: -1 }];
-	for (var key of Object.keys(store.manifest.nodes)) {   // what addColumn (Task 6) writes: a column of fill
-		var name = key + ".0.tile", t = decodeTile(await store._backend.get(name), [], key);
+	for (var key of Object.keys(store.manifest.nodes)) {   // what addColumn (Task 6) writes: a column of fill, each node in its own file
+		var node = store.manifest.nodes[key], name = key + ".0.tile";
+		var t = decodeTile(node.pack ? await store._backend.getRange(node.pack, node.at, node.size) : await store._backend.get(name), [], key);
 		await store._backend.put(name, encodeTile({ count: t.count, records: t.records, compressed: false, columns: [new Int32Array(t.count).fill(-1)] }));
+		store.manifest.nodes[key] = { count: node.count, gen: 0, box: node.box };
 	}
 	var k0 = Object.keys(store.manifest.nodes)[0];
 	var a = await store.readTile(k0, { fields: ["x", "facet"] }), b = await store.readTile(k0, { fields: ["x", "extra"] });

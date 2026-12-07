@@ -7,8 +7,15 @@
 // higher seq.
 //==========================================================
 
-/** The store layout this library writes and reads. */
-export var LAYOUT_VERSION = 1;
+/**
+ * The store layout this library writes and reads.
+ *  1: every node in its own file, "<key>.<gen>.tile"
+ *  2: as 1, and buildTiles writes a chunk's nodes into one pack file (pack/<chunk key>.pack); such a node's
+ *     manifest entry names it: { pack, at, size }. An edit writes the node's next generation as its own file
+ *     (the entry no longer names the pack); a pack goes when no node of the store or a snapshot uses it.
+ * Opens layout 1 stores and edits them in place (they stay layout 1: they hold no pack).
+ */
+export var LAYOUT_VERSION = 2;
 
 /** The manifest's two slots. */
 export var MANIFEST_NAMES = Object.freeze(["store-a.json", "store-b.json"]);

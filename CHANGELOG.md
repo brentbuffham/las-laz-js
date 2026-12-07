@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.24.0 (2026-12-07)
+
+`buildTiles` writes far fewer files. A 281.7-million-point LAZ built in Chrome in about 7 minutes, 82 % of it creating
+20,933 small tile files in OPFS (about 10 ms a file, whatever its size; the same bytes in one file take 0.2 s).
+- Store layout 2: each build chunk's tiles go into one pack file, `pack/<chunk key>.pack`, written straight through;
+  each tile's manifest entry gains `pack`, `at` and `size`. Only the chunk roots and the levels above them (a few
+  hundred) are files of their own. 10 M points in 1,181 tiles: 48 files, was 1,184.
+- Edits (delete, keep, columns, moves, snapshots, undo / redo) write the tiles they change as files of their own, as
+  before; the tile's entry then no longer names the pack. A pack is removed once no tile of the store or of a snapshot
+  uses it (and swept when a store is opened).
+- `cloneStore` copies a pack whole, one pack at a time.
+- Stores built by 0.23 and earlier (layout 1) open, edit and undo as before and stay layout 1: the tile files an edit
+  writes still carry tile version 1, so an older las-laz-js still reads them. A layout 2 store opened by 0.23 or earlier
+  is refused as "built by a newer las-laz-js".
+- Backends gain `getRange(name, at, length)` (a tile read from its pack reads only its bytes).
+- `buildTiles` stopped after its last chunk was queued now stops (ABORTED) instead of finishing, and chunks still being
+  written end before the partial store is removed, so an abort leaves nothing behind.
+- `removeScratchFile` no longer rejects for a file still open in another tab or worker (`NoModificationAllowedError`):
+  it leaves the file and returns `false` (`true` otherwise), as `sweepStaleScratchFiles` skips such files. Seen as an
+  uncaught rejection while OPFS stalled.
+
 ## 0.23.1 (2026-12-07)
 
 - A compressed `buildTiles` into OPFS now asks for 3 % over the raw records (was 15 %), so large files that fit are

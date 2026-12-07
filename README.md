@@ -950,6 +950,11 @@ for await (var t of store.readTiles(keys, { fields: ["x", "y", "z", "red", "gree
   once and cached by the object (under half a millisecond a frame on 2,634 tiles in Chrome; about
   2 ms for 10,000 picked of 16,000), so never edit a manifest in place: the store and the Worker
   hand out a new one on every change.
+- **Files:** the build writes each chunk's tiles into one pack file (`pack/<chunk key>.pack`), the
+  manifest holding each tile's place in it, so a 280-million-point cloud is a few hundred files,
+  not 21,000 (OPFS spends about 10 ms creating a file, whatever its size). An edit writes the tiles it
+  changes as files of their own; a pack goes once no tile (and no snapshot) uses it. Stores built
+  by las-laz-js 0.23 and earlier (one file a tile) open and edit as before.
 - **Reopen:** the store's manifest is written in two alternating copies, so a crash mid-write
   leaves the previous one; the store records the source's name, size, date and a hash of its
   first 4 KB (`store.matches(file)`).
@@ -1010,8 +1015,8 @@ An OPFS call that does not answer within 60 s (one tile file's read or write tak
 ever; the store's later calls on that opening fail at once, and the next opening sweeps the files the edit left.
 
 `cloneStore(store, where, { replace, signal, onProgress })` copies a store to another place
-(memory, OPFS, a folder) without decoding anything: the node files with their added columns, the
-source header, then the manifest. It is refused if the store changed in another tab during the
+(memory, OPFS, a folder) without decoding anything: the node files with their added columns (a
+build's pack files whole, one at a time), the source header, then the manifest. It is refused if the store changed in another tab during the
 copy, and a cut-short copy leaves nothing behind.
 
 A selection is `{ deletes, count, tiles: { [key]: Uint32Array } }` (`combineTileSelections(a, b,

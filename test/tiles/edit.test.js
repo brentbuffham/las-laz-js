@@ -13,7 +13,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openLas } from "../../src/LasReader.js";
 import { buildTiles } from "../../src/tiles/build.js";
-import { openTiles } from "../../src/tiles/TileStore.js";
+import { openTiles, storeFiles } from "../../src/tiles/TileStore.js";
 import { combineTileSelections } from "../../src/tiles/edit.js";
 import { selectTiles } from "../../src/tiles/select.js";
 import { mergeStores, splitStore } from "../../src/tiles/merge.js";
@@ -192,8 +192,8 @@ test("an edit cut before its manifest leaves the store as it was", async functio
 	assert.deepEqual(store.manifest, wasManifest, "the in-memory manifest is unchanged");
 	var again = await openTiles({ memory: map });
 	assert.deepEqual(await ids(again), was);
-	var names = await again._backend.list(), keep = new Set(["store-a.json", "store-b.json", "source.head", "source.evlrs"]);
-	Object.keys(again.manifest.nodes).forEach(function (k) { keep.add(k + "." + again.manifest.nodes[k].gen + ".tile"); });
+	var names = await again._backend.list(), keep = storeFiles(again.manifest);
+	["store-a.json", "store-b.json", "source.head", "source.evlrs"].forEach(function (n) { keep.add(n); });
 	assert.deepEqual(names.filter(function (n) { return !keep.has(n); }), [], "no orphan generations");
 });
 
@@ -323,10 +323,10 @@ test("setColumn, deletePoints and keepPoints report by tile, and a signal leaves
 	assert.ok(Array.from(cls.classification).every(function (c) { return c === 5; }), "the finished setColumn stands; the stopped ones did not run");
 });
 
-// every tile file of a store held in a Map, by name
+// every node file (.tile or .pack) of a store held in a Map, by name
 function tileFiles(map) {
 	var out = {};
-	Array.from(map.keys()).filter(function (n) { return /\.tile$/.test(n); }).forEach(function (n) { out[n] = Buffer.from(map.get(n)).toString("base64"); });
+	Array.from(map.keys()).filter(function (n) { return /\.(tile|pack)$/.test(n); }).forEach(function (n) { out[n] = Buffer.from(map.get(n)).toString("base64"); });
 	return out;
 }
 
@@ -521,8 +521,9 @@ test("a move that does not fit the scale fails in the worker and in this thread 
 
 // ---- snapshots: an edit taken back with no copy ----
 
-function liveTiles(map) { return Array.from(map.keys()).filter(function (n) { return /\.tile$/.test(n); }).sort(); }
-function manifestTiles(m) { return Object.keys(m.nodes).map(function (k) { return k + "." + m.nodes[k].gen + ".tile"; }).sort(); }
+// node files: a node's own (.tile) or a chunk's pack (.pack)
+function liveTiles(map) { return Array.from(map.keys()).filter(function (n) { return /\.(tile|pack)$/.test(n); }).sort(); }
+function manifestTiles(m) { return Array.from(storeFiles({ nodes: m.nodes })).sort(); }
 
 test("snapshot: a delete, a column edit and a move are taken back; no tile is copied and none is left over", async function () {
 	for (var compress of [false, true]) {
@@ -558,8 +559,8 @@ test("snapshot: discard frees the kept files and leaves the edits; a restore ref
 	try {
 		var snap = await store.snapshot();
 		await store.deletePoints(await store.selectBox(BOX));
-		var after = store.count, kept = liveTiles(map).length;
-		assert.ok(kept > Object.keys(store.manifest.nodes).length);
+		var after = store.count, inUse = manifestTiles(store.manifest);
+		assert.ok(liveTiles(map).some(function (n) { return inUse.indexOf(n) < 0; }), "the snapshot keeps files the store no longer uses");
 		await store.discardSnapshot(snap.id);
 		assert.equal(store.count, after);
 		assert.deepEqual(liveTiles(map), manifestTiles(store.manifest), "only the files in use stay");

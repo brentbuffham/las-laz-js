@@ -186,17 +186,21 @@ export async function openScratchReader(id, options) {
 }
 
 /**
- * Delete a scratch file. A missing file is not an error.
+ * Delete a scratch file. A missing file is not an error; nor is one still open in another tab or
+ * worker (a sync access handle holds it): it is left, for sweepStaleScratchFiles or a later call.
  * @param {string} id
  * @param {{root?: object, dir?: string}} [options]
+ * @returns {Promise<boolean>} false when the file was still open and is left; true otherwise
  */
 export async function removeScratchFile(id, options) {
 	var dir = await getScratchDir(options);
 	try {
 		await dir.removeEntry(id);
 	} catch (err) {
+		if (err && LOCKED_ERRORS.indexOf(err.name) >= 0) return false;
 		if (!err || err.name !== "NotFoundError") throw err;
 	}
+	return true;
 }
 
 /**
@@ -218,12 +222,7 @@ export async function sweepStaleScratchFiles(options) {
 	}
 	var removed = 0;
 	for (var i = 0; i < stale.length; i++) {
-		try {
-			await removeScratchFile(stale[i], opts);
-			removed++;
-		} catch (err) {
-			if (!err || LOCKED_ERRORS.indexOf(err.name) < 0) throw err;
-		}
+		if (await removeScratchFile(stale[i], opts)) removed++;   // one still open is skipped
 	}
 	return removed;
 }

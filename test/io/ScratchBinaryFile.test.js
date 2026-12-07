@@ -130,6 +130,18 @@ test("a reader cannot open while the writer still holds the file", async functio
 	assert.equal((await openScratchReader("a", { root: root })).length(), 4);
 });
 
+test("removeScratchFile leaves a file still open (false) instead of rejecting; true once it is closed", async function () {
+	var root = createFakeRoot();
+	var w = await openScratchSyncWriter("open", { root: root });
+	w.write(ramp(4));
+	assert.equal(await removeScratchFile("open", { root: root }), false);
+	assert.ok((await root.getDirectoryHandle(SCRATCH_DIR)).fileBytes("open"), "still there");
+	w.close();
+	assert.equal(await removeScratchFile("open", { root: root }), true);
+	assert.equal((await root.getDirectoryHandle(SCRATCH_DIR)).fileBytes("open"), null);
+	assert.equal(await removeScratchFile("open", { root: root }), true, "a missing file is not an error");
+});
+
 test("sweep skips a locked stale file and still removes the others", async function () {
 	var root = createFakeRoot();
 	await fileWith(root, "stale1", ramp(4));

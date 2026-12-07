@@ -43,7 +43,8 @@ function latin1(b) { var s = ""; for (var i = 0; i < b.length; i++) s += String.
 /** A node's raw records (decompressed when the store is compressed). */
 export async function nodeRecords(store, key) {
 	var m = store.manifest, node = m.nodes[key];
-	var t = decodeTile(await store._backend.get(key + "." + node.gen + ".tile"), m.columns.map(function (c) { return c.type; }), key);
+	var bytes = node.pack ? await store._backend.getRange(node.pack, node.at, node.size) : await store._backend.get(key + "." + node.gen + ".tile");
+	var t = decodeTile(bytes, m.columns.map(function (c) { return c.type; }), key);
 	if (!t.compressed) return t.records;
 	var out = new Uint8Array(t.count * m.recordLength);
 	if (t.count) createChunkDecoder(m.laz, m.recordLength)(t.records, 0, t.records.length, t.count, new DataView(out.buffer), 0, 0);
