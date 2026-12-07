@@ -38,7 +38,7 @@ function within(state, promise, what, late) {
 	if (state.stuck) { if (late) promise.then(late, function () {}); return Promise.reject(new LasError(ERROR_CODES.BAD_STORE, "OPFS is stuck (an earlier call did not answer): not " + what + ". Reload the page and try again")); }
 	var timer;
 	var limit = new Promise(function (res, rej) {
-		timer = setTimeout(function () { state.stuck = true; if (late) promise.then(late, function () {}); rej(new LasError(ERROR_CODES.BAD_STORE, "OPFS did not answer for " + Math.round(STALL.ms / 1000) + " s while " + what + ": the browser's file system is stuck; the edit was stopped and the store left as it was. Reload the page and try again")); }, STALL.ms);
+		timer = setTimeout(function () { state.stuck = true; if (late) promise.then(late, function () {}); rej(new LasError(ERROR_CODES.BAD_STORE, "OPFS did not answer for " + Math.round(STALL.ms / 1000) + " s while " + what + ": the browser's file system is stuck or busy with other work, and the operation was stopped. Reload the page and try again")); }, STALL.ms);
 	});
 	return Promise.race([promise, limit]).finally(function () { clearTimeout(timer); });
 }
@@ -127,7 +127,7 @@ function opfsBackend(where) {
 	async function writer(p, flush) {
 		var what = "opening " + p[1] + " of tile store " + where.opfs + " for writing";
 		var fh = await within(state, (await within(state, dirFor(p[0]), what)).getFileHandle(p[1], { create: true }), what), h = await within(state, fh.createSyncAccessHandle(), what, closeLate);
-		h.truncate(0);
+		try { h.truncate(0); } catch (e) { closeLate(h); throw isQuotaError(e) ? noSpace("writing tile store " + where.opfs + " (" + p[1] + ")") : e; }
 		var at = 0;
 		return {
 			write: function (bytes) {

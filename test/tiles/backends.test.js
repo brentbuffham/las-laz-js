@@ -59,3 +59,18 @@ test("an OPFS lock held elsewhere is BAD_STORE", async function () {
 	await b.lock();
 	b.unlock();
 });
+
+test("an OPFS write whose truncate fails closes its handle: the file can be written again", async function () {
+	var root = createFakeRoot("root"), be = await openBackend({ opfs: "trunc", root: root });
+	await be.put("0-0-0-0.0.tile", new Uint8Array([1, 2, 3]));
+	var fh = await (await (await root.getDirectoryHandle("las-tiles")).getDirectoryHandle("trunc")).getFileHandle("0-0-0-0.0.tile");
+	var real = fh.createSyncAccessHandle;
+	fh.createSyncAccessHandle = async function () {
+		var h = await real();
+		h.truncate = function () { throw new DOMException("the disk said no", "InvalidStateError"); };
+		return h;
+	};
+	try { await assert.rejects(be.put("0-0-0-0.0.tile", new Uint8Array([4])), /the disk said no/); } finally { fh.createSyncAccessHandle = real; }
+	await be.put("0-0-0-0.0.tile", new Uint8Array([5, 6]));
+	assert.deepEqual(await be.get("0-0-0-0.0.tile"), new Uint8Array([5, 6]));
+});

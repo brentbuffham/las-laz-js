@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.1 (2026-12-07)
+
+- An OPFS call that does not answer for 60 s no longer says "the edit was stopped and the store left as it was":
+  the same limit stops builds, which remove their unfinished store. The message now says the browser's file system
+  is stuck or busy with other work (a big store being deleted at the same time can hold other OPFS calls).
+- An OPFS tile write whose first step (truncating the file) fails closes its handle, so the file can be written again.
 ## 0.24.0 (2026-12-07)
 
 `buildTiles` writes far fewer files. A 281.7-million-point LAZ built in Chrome in about 7 minutes, 82 % of it creating
