@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.1 (2026-12-07)
+
+- A compressed `buildTiles` into OPFS now asks for 3 % over the raw records (was 15 %), so large files that fit are
+  no longer refused. Uncompressed builds are unchanged.
+
 ## 0.23.0 (2026-12-01)
 
 A LiDAR cloud's floor follows the run's `minPoints`, not 30 spacings. The 30-spacing floor was scored on

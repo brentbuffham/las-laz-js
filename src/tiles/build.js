@@ -33,6 +33,7 @@ import { makeLocator, GRID_DEPTH, SUB } from "./locate.js";
 import { TileStore, tileName, toBase64, HEAD_NAME, EVLRS_NAME } from "./TileStore.js";
 
 var SPACE_FACTOR = 1.15;   // the raw records once (distribute) and the tiles as they are written
+var PACKED_SPACE_FACTOR = 1.03;   // compress: a chunk's raw file goes as its LAZ tiles are written, so the raw records are the peak
 var PUTS = 8;   // node files written at once (OPFS: about 12 ms a file one by one, 4 ms eight at a time)
 var PACK_WAIT = 30000;   // ms a pool may take over one node's compression (about 0.3 s of work) before it is packed on this thread
 var GRID = 128;
@@ -173,7 +174,7 @@ export async function buildTiles(las, opts) {
 	var threads = wholeOption(opts, "threads", 0);   // 0 = automatic
 	var h = las.header, len = h.recordLength, signal = opts.signal, onProgress = opts.onProgress;
 	var laz = opts.compress ? lazVlrFor(h.pointFormat, len, 0).vlr : null;   // UNSUPPORTED for formats 4, 5, 9, 10
-	await roomFor(opts.where, h.pointCount * len * SPACE_FACTOR, h.pointCount);
+	await roomFor(opts.where, h.pointCount * len * (opts.compress ? PACKED_SPACE_FACTOR : SPACE_FACTOR), h.pointCount);
 	var backend = await openBackend(opts.where);
 	var existing = await readManifest(backend);
 	if (existing && !opts.replace) throw bad("a tile store already exists at that where; pass replace: true to rebuild it");

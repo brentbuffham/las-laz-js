@@ -42,3 +42,18 @@ test("a write that hits the quota part-way is NO_SPACE, and the partial store go
 	var w = await openScratchSyncWriter("x.bin", { root: createFakeRoot("r", { left: 10 }) });
 	assert.throws(function () { w.write(new Uint8Array(100)); }, function (e) { return e.code === "NO_SPACE" && /x\.bin/.test(e.message); });
 });
+
+// A compressed build's peak is the raw distribute pass (each chunk's raw file goes as its LAZ tiles are written),
+// so it asks for 3 % over the raw records, not the 15 % of an uncompressed build.
+test("a compressed build fits in storage 8 % over the raw records; an uncompressed one does not", async function () {
+	var file = await writeLas(cloud(30000));
+	var h = (await openLas(file)).header, raw = h.pointCount * h.recordLength;
+	async function build(id, free, compress) {
+		return withEstimate(async function () { return { quota: free, usage: 0 }; }, async function () {
+			return buildTiles(await openLas(file), { where: { opfs: id, root: createFakeRoot("root") }, compress: compress });
+		});
+	}
+	assert.equal((await build("c1", raw * 1.08, true)).count, 30000);
+	await assert.rejects(build("c2", raw * 1.08, false), function (e) { return e.code === "NO_SPACE"; });
+	await assert.rejects(build("c3", raw * 1.01, true), function (e) { return e.code === "NO_SPACE"; });
+});
