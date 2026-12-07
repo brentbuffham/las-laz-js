@@ -344,8 +344,8 @@ function pooled(task) {
 // Rewrite nodes: each is loaded with its records raw, work(key, { t, records }) returns { records, columns } (or
 // null to leave it), and put writes it. On a compressed store, tiles are decoded and packed on the store's worker
 // pool, several at a time (threads: 1 for this thread only); a pool that fails or stalls hands the rest to this
-// thread. The files are the same either way. Progress is as each tile is written; the signal is checked between
-// groups of tiles. skip(key) true: the tile's records are not needed (work gets records: null), so they are not decoded.
+// thread. The files are the same either way. Progress is as each tile is written; the signal is checked before
+// each tile. skip(key) true: the tile's records are not needed (work gets records: null), so they are not decoded.
 // remote(key, t) (compressed tiles on the pool only) returns a pool.move task for a tile, which a worker decodes, changes,
 // packs and measures with no records coming back here; null leaves the tile to work.
 async function rewriteNodes(store, put, keys, opts, work, skip, remote) {
@@ -376,10 +376,19 @@ async function rewriteNodes(store, put, keys, opts, work, skip, remote) {
 		await put(key, out.records, out.columns, t.size, null, packed);
 		working.tick(++finished);
 	};
-	for (var k = 0; k < keys.length; k += step) {
-		aborted(signal);
-		await Promise.all(keys.slice(k, k + step).map(one));
+	// step runners, each taking the next tile as it finishes one (a big tile no longer holds up a whole group); after a
+	// failure no runner starts another tile, and the error is thrown once every tile under way has ended
+	var next = 0, failed = null;
+	async function runner() {
+		while (!failed && next < keys.length) {
+			var key = keys[next++];
+			try { aborted(signal); await one(key); } catch (e) { if (!failed) failed = e; }
+		}
 	}
+	var runners = [];
+	for (var k = 0; k < Math.min(step, keys.length); k++) runners.push(runner());
+	await Promise.all(runners);
+	if (failed) throw failed;
 	working.finish();
 }
 
@@ -431,7 +440,7 @@ function removeWhere(store, sel, keepSelected, opts) {
 }
 
 /**
- * Delete the selected points. opts: signal (stops it between groups of tiles: ABORTED, the store as it was),
+ * Delete the selected points. opts: signal (stops it before the next tile: ABORTED, the store as it was),
  * onProgress({ phase: "edit", done, total }) by tile, threads (1: no worker pool; a compressed store's tiles are
  * decoded and packed on the store's pool).
  */
@@ -462,7 +471,7 @@ function checkTyped(type, v, name, where) {
 
 /**
  * Set a field for the selected points: one value, or { key: typed array } in the selection's order.
- * opts: signal (stops it between groups of tiles: ABORTED, the store as it was), onProgress({ phase: "edit", done, total }),
+ * opts: signal (stops it before the next tile: ABORTED, the store as it was), onProgress({ phase: "edit", done, total }),
  * threads (1: no worker pool). A compressed store's tiles are decoded and packed on the store's worker pool.
  */
 export function setColumn(store, sel, name, value, opts) {
@@ -511,7 +520,7 @@ export function setColumn(store, sel, name, value, opts) {
 /**
  * Move points: value { key: { index (ascending), x, y, z } } in world coordinates (after the store transform). The
  * records take the store transform's inverse, then the scale and offset; each node's box is measured again.
- * opts: signal (checked between groups of tiles: ABORTED, the store as it was), onProgress({ phase: "edit", done, total })
+ * opts: signal (checked before each tile: ABORTED, the store as it was), onProgress({ phase: "edit", done, total })
  * by tile, threads (1: no worker pool; a compressed store's tiles are decoded and packed on the store's pool).
  */
 export function setPositions(store, value, opts) {

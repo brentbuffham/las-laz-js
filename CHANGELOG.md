@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.26.0 (2026-12-07)
+
+Fix ghosting on a 203.5-million-point store took 99.8 s: the find (55 s), moving 22,428 points (27 s), then a second
+find over the whole store that found nothing (18 s).
+- `fixDoubleLayerStore`: a pass after the first reads only the work tiles that read a point the pass before it moved
+  (their box, core and overlap, meets the moved points' box, node by node, where they were and where they went). The
+  other tiles read what they read before, so they cannot find anything new. A ghost in one corner of a big store now
+  costs its second look a few tiles, not the whole store.
+- `selectDoubleLayerStore` takes `near`, a list of boxes (world coordinates): only the work tiles that read a point
+  inside one of them run.
+- `onPass` and `passes` give each pass's `tiles` (work tiles read) and `nodes` (store nodes rewritten);
+  `snapToLayerStore` returns `nodes`.
+- Store edits that rewrite nodes (`deletePoints`, `keepPoints`, `setColumn` on a standard field, `setPositions`,
+  `transformPoints`) keep every pool worker busy: each takes the next tile as it ends one. They used to run in groups of
+  twice the pool's size, each group waiting for its biggest tile. After a failure no new tile starts, and the error is
+  thrown once the tiles under way have ended. The signal is checked before each tile.
+
 ## 0.25.0 (2026-12-07)
 
 A Fragments run on a polygon of a 203.5-million-point store ran out of memory ("Array buffer allocation failed"):

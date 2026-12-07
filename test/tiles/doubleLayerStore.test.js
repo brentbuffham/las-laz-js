@@ -262,3 +262,47 @@ test("fixDoubleLayerStore can be stopped part way through, and the store is as i
 	await assert.rejects(fixDoubleLayerStore(s, Object.assign({}, FIX, { signal: stop.signal, onProgress: function (d) { if (d > 400) stop.abort(); } })), { code: "ABORTED" });
 	assert.equal((await selectDoubleLayerStore(s, Object.assign({ threads: 1, tile: 6 }, OPTS))).count, before);
 });
+
+// the ghost only where x < 6 (a quarter of the 24 m square)
+function cornerCloud() {
+	var xs = [], ys = [], zs = [], k = 0;
+	for (var x = 0; x < 24; x += 0.25) for (var y = 0; y < 24; y += 0.25) {
+		var z = surface(x, y);
+		xs.push(E + x); ys.push(N + y); zs.push(H + z);
+		if (x < 6 && k++ % 2 === 0) { xs.push(E + x + 0.01); ys.push(N + y); zs.push(H + z - drop(x)); }
+	}
+	return { count: xs.length, x: Float64Array.from(xs), y: Float64Array.from(ys), z: Float64Array.from(zs) };
+}
+async function cornerStore() {
+	var dir = fs.mkdtempSync(path.join(os.tmpdir(), "lazdbl-"));
+	dirs.push(dir);
+	return buildTiles(await openLas(await writeLas(cornerCloud(), { scale: { x: 0.001, y: 0.001, z: 0.001 } })), { where: { dir: dir }, tilePoints: 3000, replace: true });
+}
+
+test("near: only the work tiles reading a point in the boxes run, and they give what the whole run gives", async function () {
+	var s = await cornerStore(), run = Object.assign({ threads: 1, tile: 6 }, OPTS);
+	var whole = await selectDoubleLayerStore(s, run);
+	assert.ok(whole.count > 300, whole.count + " ghost points");
+	var corner = { minX: E - 1, maxX: E + 6, minY: N - 1, maxY: N + 25, minZ: -Infinity, maxZ: Infinity };
+	var near = await selectDoubleLayerStore(s, Object.assign({ near: [corner] }, run));
+	assert.ok(near.tiles < whole.tiles, near.tiles + " of " + whole.tiles + " work tiles");
+	assert.equal(near.count, whole.count);
+	assert.deepEqual(Object.keys(near.selection.tiles).sort(), Object.keys(whole.selection.tiles).sort());
+	Object.keys(whole.selection.tiles).forEach(function (k) { assert.deepEqual(near.selection.tiles[k], whole.selection.tiles[k]); });
+	var none = await selectDoubleLayerStore(s, Object.assign({ near: [{ minX: E + 1000, maxX: E + 1001, minY: N, maxY: N + 1, minZ: -Infinity, maxZ: Infinity }] }, run));
+	assert.equal(none.tiles, 0);
+	assert.equal(none.count, 0);
+	for (var bad of [{}, [null], [5], [{ minX: "a" }]]) await assert.rejects(selectDoubleLayerStore(s, Object.assign({ near: bad }, run)), { code: "INVALID_ARGUMENT" });
+});
+
+test("fixDoubleLayerStore: a second pass reads only the work tiles near what the first moved", async function () {
+	var s = await cornerStore(), seen = [];
+	var r = await fixDoubleLayerStore(s, Object.assign({ maxPasses: 2, onPass: function (p) { seen.push(p); } }, FIX));
+	assert.equal(r.ok, true);
+	assert.equal(r.passes.length, 2, JSON.stringify(r.passes));
+	assert.ok(r.passes[0].moved > 300 && r.passes[0].nodes > 0, JSON.stringify(r.passes[0]));
+	assert.ok(r.passes[1].tiles < r.passes[0].tiles, JSON.stringify(r.passes));
+	// what pass 2 found is what a run over the whole store finds now
+	var full = await selectDoubleLayerStore(s, Object.assign({ threads: 1, tile: 6 }, r.settings));
+	assert.equal(full.count, r.passes[1].found - r.passes[1].moved);
+});

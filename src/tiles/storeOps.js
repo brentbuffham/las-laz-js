@@ -274,6 +274,34 @@ function tilesMeeting(L, limit) {
 	return L.tiles.filter(function (t) { return [0, 1].every(function (q) { var lo = limit[MIN_KEYS[L.axes[q]]], hi = limit[MAX_KEYS[L.axes[q]]]; return !(t.core[2 * q + 1] < lo || t.core[2 * q] > hi); }); });
 }
 
+// the work tiles whose box (core and overlap) meets one of the boxes: only their answers can change when the points
+// inside those boxes move
+function tilesReading(L, boxes) {
+	return L.tiles.filter(function (t) {
+		return boxes.some(function (b) { return [0, 1].every(function (q) { return !(t.box[2 * q + 1] < b[MIN_KEYS[L.axes[q]]] || t.box[2 * q] > b[MAX_KEYS[L.axes[q]]]); }); });
+	});
+}
+
+// the world box of each node's moved points, where they were and where they went (z: the ghost's, + dz, the kept layer's)
+function movedBoxes(found) {
+	var o = found.origin, out = [];
+	[found.ghost, found.partner || []].forEach(function (groups) {
+		groups.forEach(function (g) {
+			if (!g || !g.index.length) return;
+			var b = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity };
+			for (var i = 0; i < g.index.length; i++) {
+				var z = g.z[i], z2 = z + g.dz[i], z3 = g.dom ? g.dom[i] : z, z4 = z - g.dz[i];
+				b.minX = Math.min(b.minX, g.x[i]); b.maxX = Math.max(b.maxX, g.x[i]); b.minY = Math.min(b.minY, g.y[i]); b.maxY = Math.max(b.maxY, g.y[i]);
+				b.minZ = Math.min(b.minZ, z, z2, z3, z4); b.maxZ = Math.max(b.maxZ, z, z2, z3, z4);
+			}
+			// the points are float32 about the origin: a hair of slack
+			var e = 1e-3;
+			out.push({ minX: b.minX + o.x - e, maxX: b.maxX + o.x + e, minY: b.minY + o.y - e, maxY: b.maxY + o.y + e, minZ: b.minZ + o.z - e, maxZ: b.maxZ + o.z + e });
+		});
+	});
+	return out;
+}
+
 // a limit box { minX, maxX, ... } (world coordinates, any side may be left out) checked, with the missing sides open
 function limitBox(b) {
 	if (b === undefined || b === null) return null;
@@ -299,7 +327,9 @@ function limitBox(b) {
  *   minArea?: number, coherence?: number, bridge?: number, box?: {minX?, maxX?, minY?, maxY?, minZ?, maxZ?},
  *   threads?: number, tile?: number, tilePoints?: number, onProgress?: function(number, number), signal?: AbortSignal}} opts -
  *   selectDoubleLayer's options; box: only points inside it (world coordinates, any side open) are found, and only the
- *   tiles it meets are read; partner: also keep the kept-layer points beside a ghost, which the "average" mode moves.
+ *   tiles it meets are read; partner: also keep the kept-layer points beside a ghost, which the "average" mode moves;
+ *   near: boxes (world coordinates, as box): only the work tiles that read a point inside one of them run (after an edit
+ *   inside those boxes, the rest give what they gave before it).
  * @returns {Promise<{selection: object, count: number, stats: object, ghost: Array, partner: Array|null, keys: string[], origin: object, tiles: number, threads: number}>}
  *   selection: the store's own ({ deletes, count, tiles }); stats: selected, kept (with partner), min, p05, median, p95, max of dz.
  */
@@ -320,6 +350,10 @@ export async function selectDoubleLayerStore(store, opts) {
 	// only the work tiles whose core meets the box run; the cells stay on the store's grid, so a point inside the box
 	// gets the same answer as in a run over the whole store
 	if (limit) L.tiles = tilesMeeting(L, limit);
+	if (o.near !== undefined) {
+		if (!Array.isArray(o.near) || o.near.some(function (b) { return !b; })) throw bad("near must be a list of boxes { minX, maxX, minY, maxY, minZ, maxZ }");
+		L.tiles = tilesReading(L, o.near.map(limitBox));
+	}
 	var ghosts = [], partners = [];
 	var ran = await runAll(store, L, o, threads, "doubleRegion", function (t) {
 		return { which: t.which, axes: L.axes, box: t.box, core: t.core, origin: L.origin, double: dbl, anchor: { x: ax - L.origin.x, y: ay - L.origin.y }, partner: partner, limit: limit };
@@ -358,7 +392,7 @@ export async function selectDoubleLayerStore(store, opts) {
  *   as snapToLayer; "average" needs the run's partner: true; batchPoints (10 M): moved points a write; threads, signal as
  *   setPositions (the writes run on the store's worker pool; a stop leaves the batches written so far); onProgress(done, total)
  *   in points moved.
- * @returns {Promise<{moved: number, batches: number}>}
+ * @returns {Promise<{moved: number, batches: number, nodes: number}>} nodes: the store's nodes rewritten.
  */
 export async function snapToLayerStore(store, found, opts) {
 	var o = opts || {}, mode = o.mode === undefined ? "offset" : o.mode, blend = o.blend === undefined ? 0.5 : o.blend;
@@ -367,7 +401,7 @@ export async function snapToLayerStore(store, found, opts) {
 	if (!found || !found.ghost || !found.keys || !found.origin) throw bad("snapToLayerStore needs the result of selectDoubleLayerStore");
 	if (mode === "average" && blend > 0 && !found.partner) throw bad("mode \"average\" needs selectDoubleLayerStore to run with partner: true");
 	var batch = o.batchPoints || BATCH_POINTS, org = found.origin, move = mode === "average" ? 1 - blend : 1;
-	var moved = 0, batches = 0, held = 0, value = {}, written = 0, total = 0, signal = o.signal, progress = o.onProgress;
+	var moved = 0, batches = 0, nodes = 0, held = 0, value = {}, written = 0, total = 0, signal = o.signal, progress = o.onProgress;
 	var partnerOf = function (i) { return mode === "average" && blend > 0 && found.partner ? found.partner[i] : null; };
 	if (signal && signal.aborted) throw stopped();
 	for (var j = 0; j < found.keys.length; j++) {
@@ -391,11 +425,11 @@ export async function snapToLayerStore(store, found, opts) {
 		entries.sort(function (u, w) { return u[0] - w[0]; });
 		var v = { index: new Uint32Array(m), x: new Float64Array(m), y: new Float64Array(m), z: new Float64Array(m) };
 		entries.forEach(function (e, q) { v.index[q] = e[0]; v.x[q] = e[1] + org.x; v.y[q] = e[2] + org.y; v.z[q] = e[3] + org.z; });
-		value[found.keys[i]] = v; held += m; moved += m;
+		value[found.keys[i]] = v; held += m; moved += m; nodes++;
 		if (held >= batch) await flush();
 	}
 	await flush();
-	return { moved: moved, batches: batches };
+	return { moved: moved, batches: batches, nodes: nodes };
 }
 
 var SAMPLE_TILES = 8;
@@ -433,7 +467,8 @@ export async function suggestDoubleLayerStore(store, opts) {
  *   threads?: number, tile?: number, tilePoints?: number, onProgress?: function(number, number), onPass?: function(object),
  *   signal?: AbortSignal}} [opts] - strength: as suggestDoubleLayer; mode: snapToLayer's (default "offset"); keep: default
  *   "auto"; maxPasses (default 4); settings: selectDoubleLayer options laid over the suggested ones; dryRun: find, move nothing
- *   (one pass); onPass: called with each pass's { pass, found, moved }. onProgress(done, total) is one climbing bar over the
+ *   (one pass); onPass: called with each pass's { pass, found, moved, tiles, nodes } (tiles: work tiles read; nodes: store
+ *   nodes rewritten). A pass after the first reads only the work tiles that read a point the pass before it moved. onProgress(done, total) is one climbing bar over the
  *   whole fix (total 1000): the measuring first, then each pass's find and its write, the first pass the most of what is left
  *   and each later pass 0.4 of the one before; it ends at 1000. threads (default: the store's pool) and signal reach the finds
  *   and the writes; a stop leaves the batches written so far (a pass writes one batch for up to 10 M points).
@@ -448,16 +483,18 @@ export async function fixDoubleLayerStore(store, opts) {
 	if (!s.ok) { bar.at(1); return { ok: false, reason: s.reason, passes: [], found: 0, moved: 0 }; }
 	var settings = Object.assign({ cell: s.cell, minGap: s.minGap, minPoints: s.minPoints, minArea: s.minArea, bridge: s.bridge, maxGap: s.maxGap, keep: o.keep || "auto" }, o.settings || {});
 	var run = Object.assign({}, settings, { box: o.box, threads: o.threads, tile: o.tile, tilePoints: o.tilePoints, signal: o.signal });
-	var passes = [], moved = 0, found = 0, last = Infinity;
+	var passes = [], moved = 0, found = 0, last = Infinity, near = undefined;
 	for (var pass = 1; pass <= maxPasses; pass++) {
 		// this pass's part of the bar: the pass 1 the most of what is left after the measuring, the last pass the rest
 		var from = MEASURE + (1 - MEASURE) * (1 - Math.pow(LATER, pass - 1)), to = pass === maxPasses || o.dryRun ? 1 : MEASURE + (1 - MEASURE) * (1 - Math.pow(LATER, pass));
 		var mid = o.dryRun ? to : from + FIND * (to - from);
-		var f = await selectDoubleLayerStore(store, Object.assign({}, run, { onProgress: bar.sub(from, mid) })), p = { pass: pass, found: f.count, moved: 0 };
+		// after the first pass, only the work tiles that read a point the last pass moved: the rest read what they read then
+		var f = await selectDoubleLayerStore(store, Object.assign({}, run, { near: near, onProgress: bar.sub(from, mid) })), p = { pass: pass, found: f.count, moved: 0, tiles: f.tiles, nodes: 0 };
 		if (pass === 1) found = f.count;
 		if (!f.count || o.dryRun) { passes.push(p); if (o.onPass) o.onPass(p); break; }
 		var r = await snapToLayerStore(store, f, { mode: o.mode, threads: o.threads, signal: o.signal, onProgress: bar.sub(mid, to) });
-		p.moved = r.moved; moved += r.moved; passes.push(p);
+		p.moved = r.moved; p.nodes = r.nodes; moved += r.moved; passes.push(p);
+		near = movedBoxes(f);
 		if (o.onPass) o.onPass(p);
 		if (f.count >= 0.9 * last) break;      // no longer getting smaller: stop
 		last = f.count;

@@ -339,6 +339,8 @@ ghosts in two boxes and nothing in four clean ones, at every strength.
 `suggestDoubleLayerStore(store, { box, strength })` measures a tile store (inside the box, or a sample of eight
 work tiles), and `fixDoubleLayerStore(store, { box, strength, mode, keep, maxPasses, settings, dryRun, onPass })`
 runs the whole thing: the first pass joins a sparse sheet's pieces, a second normally finds nothing and ends it.
+A pass after the first reads only the work tiles that read a point the pass before it moved (`near`, which
+`selectDoubleLayerStore` also takes: a list of boxes). `onPass` gets each pass's `{ pass, found, moved, tiles, nodes }`.
 Single double cells that never join a patch are left, as `selectDoubleLayer` leaves them. `settings` is laid over
 the suggested options (for a ghost further off than 0.5 m, `{ maxGap: 5 }`); `dryRun` finds and moves nothing.
 `onProgress(done, total)` is one bar over the whole fix (total 1000: the measuring, then each pass's find and write), and
