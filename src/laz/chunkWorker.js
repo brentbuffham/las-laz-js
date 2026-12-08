@@ -21,13 +21,13 @@
 //      (one tile of dedupeParallel: src/filter/dedupeParallel.js; Out: { id, status: ArrayBuffer }, a byte 1 for each point kept)
 // In (tile): { id, op: "tile", job, params, count, x, y, z: ArrayBuffers, f32 } (one tile of a parallel run on a cloud in memory: src/index/tileJobs.js;
 //      Out: { id, result }, the job's typed arrays)
-// In (octree): { id, op: "octree", records: ArrayBuffer, recordLength, cube, rootKey, opts, laz }
+// In (octree): { id, op: "octree", records: ArrayBuffer, recordLength, cube, rootKey, opts, laz, extract? }
 //      (a tile build's chunk: src/tiles/chunkNodes.js)
 // In (bucket): { id, op: "bucket", records: ArrayBuffer, recordLength, cube, chunks: keys, plan }
 //      (a window of a tile build's distribute pass: src/tiles/locate.js)
 // Out: { ready: true } once listening, then per task
 //      decode { id, records: ArrayBuffer }, compress { id, chunks: ArrayBuffer, sizes: number[] }
-//      (the chunks back to back, and each one's length), octree { id, nodes: [{ key, count, records: ArrayBuffer, packed, box }] },
+//      (the chunks back to back, and each one's length), octree { id, nodes: [{ key, count, records: ArrayBuffer, packed, box, columns }] },
 //      bucket { id, records: ArrayBuffer, runs: [chunk, points, ...] }, move { id, bytes: ArrayBuffer, box },
 //      or { id, error: { code, message, offset } }
 //==========================================================
@@ -115,12 +115,14 @@ function move(m) {
 }
 
 function octree(m) {
-	var nodes = chunkNodes(new Uint8Array(m.records), m.recordLength, m.cube, m.rootKey, m.opts, m.laz || null);
+	var nodes = chunkNodes(new Uint8Array(m.records), m.recordLength, m.cube, m.rootKey, m.opts, m.laz || null, m.extract || null);
 	var out = nodes.map(function (n) {
 		var r = n.records, whole = r.byteOffset === 0 && r.byteLength === r.buffer.byteLength;
-		return { key: n.key, count: n.count, records: whole ? r.buffer : r.slice().buffer, packed: n.packed, box: n.box };
+		return { key: n.key, count: n.count, records: whole ? r.buffer : r.slice().buffer, packed: n.packed, box: n.box, columns: n.columns };
 	});
-	port.post({ id: m.id, nodes: out }, out.map(function (n) { return n.records; }));
+	var moved = [];
+	out.forEach(function (n) { moved.push(n.records); n.columns.forEach(function (c) { moved.push(c.buffer); }); });
+	port.post({ id: m.id, nodes: out }, moved);
 }
 
 // a window of a build's distribute pass grouped by chunk; the locator made once a build (plan)

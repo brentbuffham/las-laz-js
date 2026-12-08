@@ -32,6 +32,7 @@ import { encodeTile, decodeTile } from "./tileFile.js";
 import { readManifest, writeManifest, fnv1a, LAYOUT_VERSION } from "./manifest.js";
 import { keyOf, parseKey, childKey, sampleParent, compareKeys as keyOrder, MAX_DEPTH, MIN_EDGE } from "./octree.js";
 import { chunkNodes, rawBox } from "./chunkNodes.js";
+import { planExtraColumns, extractColumns } from "./extraColumns.js";
 import { makeLocator, GRID_DEPTH, SUB } from "./locate.js";
 import { TileStore, tileName, toBase64, HEAD_NAME, EVLRS_NAME } from "./TileStore.js";
 
@@ -162,7 +163,10 @@ function aborted(signal) { if (signal && signal.aborted) throw new LasError(ERRO
  * @param {object} las - a LasReader (openLas)
  * @param {object} opts - where (required); compress (false); tilePoints (50,000); chunkPoints
  *   (2,000,000); threads; signal; onProgress({ phase, done, total }) (phases "count", "distribute", "tiles", and with
- *   compress also "pack"); replace (false); name
+ *   compress also "pack"); replace (false); name; extraColumns: [{ extra, name, type }], each a typed extra-bytes field
+ *   of the file (extra: its column name, as reader.extraBytes gives it) copied into an added column (name; type: the
+ *   field's own unless given) as the tiles are built, so setColumn can edit it (a KAP cloud's labels) with no pass over
+ *   the store afterwards; the field stays in the records too
  * @returns {Promise<TileStore>}
  * @throws {LasError} INVALID_ARGUMENT (options, an existing store), UNSUPPORTED (compress for
  *   formats 4, 5, 9, 10), ABORTED
@@ -176,6 +180,7 @@ export async function buildTiles(las, opts) {
 	var threads = wholeOption(opts, "threads", 0);   // 0 = automatic
 	var h = las.header, len = h.recordLength, signal = opts.signal, onProgress = opts.onProgress;
 	var laz = opts.compress ? lazVlrFor(h.pointFormat, len, 0).vlr : null;   // UNSUPPORTED for formats 4, 5, 9, 10
+	var xc = planExtraColumns(las, opts.extraColumns), extract = xc ? xc.spec : null, colTypes = xc ? xc.columns.map(function (c) { return c.type; }) : [];
 	await roomFor(opts.where, h.pointCount * len * (opts.compress ? PACKED_SPACE_FACTOR : SPACE_FACTOR), h.pointCount);
 	var backend = await openBackend(opts.where);
 	var existing = await readManifest(backend);
@@ -220,15 +225,15 @@ export async function buildTiles(las, opts) {
 		};
 		// a node in its own file; n as entry's, or raw records
 		var put = async function (key, n) {
-			if (n instanceof Uint8Array) n = { count: n.length / len, records: n, packed: false, box: rawBox(n, len) };
-			var bytes = encodeTile({ count: n.count, records: n.records, compressed: n.packed, columns: [] });
+			if (n instanceof Uint8Array) n = { count: n.length / len, records: n, packed: false, box: rawBox(n, len), columns: extractColumns(n, extract) };
+			var bytes = encodeTile({ count: n.count, records: n.records, compressed: n.packed, columns: n.columns || [] });
 			await backend.put(tileName(key, 0), bytes);
 			entry(key, n, bytes, null);
 		};
 		// a node as built, from its pack or its own file
 		var builtTile = async function (key) {
 			var e = nodes[key];
-			return decodeTile(e && e.pack ? await backend.getRange(e.pack, e.at, e.size) : await backend.get(tileName(key, 0)), [], key);
+			return decodeTile(e && e.pack ? await backend.getRange(e.pack, e.at, e.size) : await backend.get(tileName(key, 0)), colTypes, key);
 		};
 		var tiles = phase(onProgress, "tiles", chunks.length + 1);
 		var tileOpts = { tilePoints: tilePoints, maxDepth: MAX_DEPTH, minEdge: MIN_EDGE };
@@ -243,7 +248,7 @@ export async function buildTiles(las, opts) {
 					var t = built[n];
 					if (t.key === job.key) { root = t; continue; }
 					if (!ap) ap = await backend.appender(name);
-					var bytes = encodeTile({ count: t.count, records: t.records, compressed: t.packed, columns: [] });
+					var bytes = encodeTile({ count: t.count, records: t.records, compressed: t.packed, columns: t.columns || [] });
 					ap.write(bytes);
 					entry(t.key, t, bytes, { pack: name, at: at, size: bytes.length });
 					at += bytes.length;
@@ -259,8 +264,8 @@ export async function buildTiles(las, opts) {
 		for (var c = 0; c < chunks.length; c++) {
 			aborted(signal);
 			var blob = "build/" + chunks[c].key + ".rec", recs = await backend.get(blob);
-			if (!pool) { await settle({ key: chunks[c].key, blob: blob, nodes: chunkNodes(recs, len, cube, chunks[c].key, tileOpts, laz) }); continue; }
-			var job = { key: chunks[c].key, blob: blob, nodes: pool.octree({ records: recs.slice().buffer, recordLength: len, cube: cube, rootKey: chunks[c].key, opts: tileOpts, laz: laz }) };
+			if (!pool) { await settle({ key: chunks[c].key, blob: blob, nodes: chunkNodes(recs, len, cube, chunks[c].key, tileOpts, laz, extract) }); continue; }
+			var job = { key: chunks[c].key, blob: blob, nodes: pool.octree({ records: recs.slice().buffer, recordLength: len, cube: cube, rootKey: chunks[c].key, opts: tileOpts, laz: laz, extract: extract }) };
 			job.nodes.catch(function () {});   // awaited in settle; an abort must not leave it unhandled
 			job.done = queueSettle(job);
 			job.done.catch(function () {});
@@ -290,7 +295,7 @@ export async function buildTiles(las, opts) {
 				var t = await builtTile(key), box = rawBox(t.records, len), packed = null;
 				if (!poolDown) { packed = await viaPool(t); if (!packed) poolDown = true; }
 				if (!packed) packed = pack(t.records, 0, t.count);
-				await put(key, { count: t.count, records: packed, packed: true, box: box });
+				await put(key, { count: t.count, records: packed, packed: true, box: box, columns: t.columns });
 			};
 			var step = pool ? 2 * pool.size : 1, packing = phase(onProgress, "pack", rest.length);   // its own phase: "tiles" ends at the last chunk
 			for (var k = 0; k < rest.length; k += step) {
@@ -310,7 +315,7 @@ export async function buildTiles(las, opts) {
 		var body = {
 			layout: LAYOUT_VERSION, source: src, pointCount: h.pointCount, built: Date.now(),
 			pointFormat: h.pointFormat, recordLength: len, scale: s, offset: o, laz: laz, cube: cube,
-			nodes: sortedNodes(nodes), columns: [], transform: null, edits: 0, deletes: 0, bytes: total
+			nodes: sortedNodes(nodes), columns: xc ? xc.columns : [], transform: null, edits: 0, deletes: 0, bytes: total
 		};
 		var seq = await writeManifest(backend, body);
 		var store = new TileStore(backend, body, head, las.evlrs.filter(function (e) { return e.bytes; }), seq);

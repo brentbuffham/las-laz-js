@@ -930,7 +930,9 @@ for await (var t of store.readTiles(keys, { fields: ["x", "y", "z", "red", "gree
   point is stored once, so loading deeper tiles adds detail without repeating points. On a surface,
   as scans are, that is about 16,000 points a tile; a sparse cloud's root holds most of it.
 - **A tile is the file's own LAS records** (optionally one LAZ chunk each, `compress: true`), so
-  every field and extra byte is kept.
+  every field and extra byte is kept. `extraColumns: [{ extra: "fragment", name: "fragment_2", type: "u32" }]`
+  also copies an extra-bytes field into an added column as the tiles are built, so labels a file carries
+  (a run saved into a LAZ) can be edited with `setColumn`. A read asking only for added columns decodes no record.
 - **The build** streams the file and never holds the cloud: it counts points in a grid, cuts the
   cloud into chunks of `chunkPoints`, appends each record to its chunk, then builds each chunk's
   octree on the worker pool. Every pass is on the workers: the LAZ decoding (several windows

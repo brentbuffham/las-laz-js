@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.26.1 (2026-12-08)
+
+- `buildTiles` takes `extraColumns: [{ extra, name, type }]`: a typed extra-bytes field of the file is copied into an
+  added column as the tiles are built (the field stays in the records too). A LAZ that carries labels as extra bytes
+  (Kirra's KAP clouds carry their Fragments run that way) then builds with a column `setColumn` can edit, with no
+  pass over the store afterwards. The copy is made from each node's raw records before it is packed, on the pool's
+  workers or this thread.
+- A read that asks only for added columns (`readTile`, `readTiles`, `select` with `fields: ["fragment"]`) decodes no
+  record: a compressed tile is not even unpacked, and no decode pool is started for it. Reading a label column back
+  (colouring a cloud by its rocks, picking a rock) costs what loading its tile files costs.
+
 ## 0.26.0 (2026-12-07)
 
 Fix ghosting on a 203.5-million-point store took 99.8 s: the find (55 s), moving 22,428 points (27 s), then a second

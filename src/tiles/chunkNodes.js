@@ -10,6 +10,7 @@
 
 import { buildChunkOctree } from "./octree.js";
 import { createChunkCompressor } from "../laz/compressChunk.js";
+import { extractColumns } from "./extraColumns.js";
 
 /** [minX, minY, minZ, maxX, maxY, maxZ] of raw records' int32 X / Y / Z, or null for none. */
 export function rawBox(records, recordLength) {
@@ -32,12 +33,13 @@ export function rawBox(records, recordLength) {
  * @param {string} rootKey
  * @param {object} opts - buildChunkOctree's
  * @param {object|null} laz - the store's LAZ VLR, or null
- * @returns {Array<{key: string, count: number, records: Uint8Array, packed: boolean, box: number[]|null}>}
+ * @param {object|null} [extract] - buildTiles' extraColumns spec (extraColumns.js): each node's columns, from its raw records
+ * @returns {Array<{key: string, count: number, records: Uint8Array, packed: boolean, box: number[]|null, columns: Array}>}
  */
-export function chunkNodes(records, recordLength, cube, rootKey, opts, laz) {
+export function chunkNodes(records, recordLength, cube, rootKey, opts, laz, extract) {
 	var pack = laz ? createChunkCompressor(laz, recordLength) : null;
 	return buildChunkOctree(records, recordLength, cube, rootKey, opts).map(function (n) {
 		var packed = !!pack && n.key !== rootKey;
-		return { key: n.key, count: n.count, records: packed ? pack(n.records, 0, n.count) : n.records, packed: packed, box: rawBox(n.records, recordLength) };
+		return { key: n.key, count: n.count, records: packed ? pack(n.records, 0, n.count) : n.records, packed: packed, box: rawBox(n.records, recordLength), columns: extractColumns(n.records, extract || null) };
 	});
 }

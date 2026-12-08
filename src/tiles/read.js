@@ -47,6 +47,12 @@ export function rawRecords(store, t) {
 	return out;
 }
 
+// whether a read needs the records (any field but the added columns)
+function recordsWanted(store, opts) {
+	var f = splitFields(store, opts && opts.fields);
+	return !f.record || f.record.length > 0;
+}
+
 // The fields decodeRecords reads, and the added columns to attach
 function splitFields(store, fields) {
 	var added = store.manifest.columns.map(function (c) { return c.name; });
@@ -64,7 +70,8 @@ function splitFields(store, fields) {
 export function columnsOf(store, t, records, opts) {
 	opts = opts || {};
 	var f = splitFields(store, opts.fields);
-	var cols = decodeRecords(records, store.header, {
+	// only added columns asked for: no record is decoded (a LAZ tile is not even unpacked)
+	var cols = f.record && !f.record.length ? { count: t.count } : decodeRecords(records, store.header, {
 		fields: f.record, localOrigin: opts.localOrigin, float32: opts.float32,
 		transform: store.manifest.transform || undefined, extraBytes: store.extraBytes
 	});
@@ -82,12 +89,13 @@ export function columnsOf(store, t, records, opts) {
  */
 export async function readTile(store, key, opts) {
 	var t = await loadTile(store, key);
-	return columnsOf(store, t, rawRecords(store, t), opts);
+	return columnsOf(store, t, recordsWanted(store, opts) ? rawRecords(store, t) : null, opts);
 }
 
 /**
  * Nodes as point columns, in the order given; LAZ nodes decode on a pool when threads is not 1
- * and there are two or more.
+ * and there are two or more. Fields that are all added columns decode no record (a label column
+ * reads as fast as its tile files load).
  * @param {object} store
  * @param {string[]} keys
  * @param {{fields?, localOrigin?, float32?, threads?: number}} [opts]
@@ -95,8 +103,8 @@ export async function readTile(store, key, opts) {
  */
 export async function* readTiles(store, keys, opts) {
 	opts = opts || {};
-	var m = store.manifest, pool = null;
-	if (m.laz && opts.threads !== 1 && keys.length >= 2) pool = await storePool(store, opts.threads > 0 ? Math.floor(opts.threads) : 0);
+	var m = store.manifest, pool = null, need = recordsWanted(store, opts);
+	if (m.laz && need && opts.threads !== 1 && keys.length >= 2) pool = await storePool(store, opts.threads > 0 ? Math.floor(opts.threads) : 0);
 	{
 		if (!pool) {
 			for (var i = 0; i < keys.length; i++) yield { key: keys[i], points: await readTile(store, keys[i], opts) };

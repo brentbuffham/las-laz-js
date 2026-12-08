@@ -187,7 +187,7 @@ export async function createLazPool(n, nodeUrl) {
 		 */
 		octree: function (task) {
 			return run(Object.assign({ op: "octree" }, task), [task.records], function (m) {
-				return m.nodes.map(function (n) { return { key: n.key, count: n.count, records: new Uint8Array(n.records), packed: n.packed, box: n.box }; });
+				return m.nodes.map(function (n) { return { key: n.key, count: n.count, records: new Uint8Array(n.records), packed: n.packed, box: n.box, columns: n.columns || [] }; });
 			});
 		},
 		/**
